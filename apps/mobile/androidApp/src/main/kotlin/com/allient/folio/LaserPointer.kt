@@ -80,12 +80,13 @@ internal fun LaserState.endFor(tool: String) { if (tool.lowercase(java.util.Loca
  * before the canvas sees it. Fingers that don't write still scroll and zoom.
  */
 @Composable
-internal fun Modifier.laserPointer(state: LaserState, fingerDraws: Boolean): Modifier {
+internal fun Modifier.laserPointer(state: LaserState, fingerDraws: Boolean, independent: Boolean = false): Modifier {
+    val marks = if (independent) remember(state) { mutableStateListOf<LaserMark>() } else state.marks
     var now by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
-    LaunchedEffect(state.marks.isNotEmpty()) {
-        while (state.marks.isNotEmpty()) withFrameMillis {
+    LaunchedEffect(marks.isNotEmpty()) {
+        while (marks.isNotEmpty()) withFrameMillis {
             now = SystemClock.uptimeMillis()
-            state.marks.removeAll { mark -> mark.liftedAt?.let { now - it > state.fadeSeconds * 1000 + FADE_OUT_MS } == true }
+            marks.removeAll { mark -> mark.liftedAt?.let { now - it > state.fadeSeconds * 1000 + FADE_OUT_MS } == true }
         }
     }
     val input = if (!state.on) Modifier else Modifier.pointerInput(fingerDraws) {
@@ -97,7 +98,7 @@ internal fun Modifier.laserPointer(state: LaserState, fingerDraws: Boolean): Mod
             down.consume()
             val mark = LaserMark(Color(state.color), state.dot)
             mark.points += down.position
-            state.marks += mark
+            marks += mark
             try {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -111,7 +112,7 @@ internal fun Modifier.laserPointer(state: LaserState, fingerDraws: Boolean): Mod
     }
     return this.then(input).drawWithContent {
         drawContent()
-        state.marks.forEach { mark ->
+        marks.forEach { mark ->
             // A dot goes as soon as the pen lifts; a line stays for the chosen time.
             val hold = if (mark.dot) 0f else state.fadeSeconds * 1000
             val alpha = mark.liftedAt?.let { 1f - ((now - it - hold) / FADE_OUT_MS).coerceIn(0f, 1f) } ?: 1f

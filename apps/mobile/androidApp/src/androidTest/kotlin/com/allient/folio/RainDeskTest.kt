@@ -10,6 +10,37 @@ import org.junit.Test
 import java.io.File
 
 class RainDeskTest {
+    @Test fun offlineLessonSharesFollowLogicWithoutOnlineSession() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val book=practiceNotebook(ctx)
+        val room=RainRoom()
+        try {
+            assertEquals(3,book.pages.size)
+            book.pages.forEachIndexed { index,page ->
+                assertTrue(page.layers.first().locked)
+                assertEquals("rain-$index",page.images.single().layerId)
+                assertTrue(File(page.images.single().path).length()>0)
+            }
+            room.startPractice(book)
+            assertTrue(room.hasTeacher)
+            assertNull(room.client)
+            assertEquals(book.pages[0].id,room.followTarget(book,true,false))
+            room.advancePractice(book)
+            assertNull(room.followTarget(book,false,false))
+            assertNull(room.followTarget(book,true,true))
+            assertNull(room.followTarget(book.copy(id="different"),true,false))
+            assertEquals(book.pages[1].id,room.followTarget(book,true,false))
+            room.advancePractice(book)
+            assertEquals(book.pages[2].id,room.followTarget(book,true,false))
+            room.advancePractice(book)
+            assertEquals(book.pages[0].id,room.followTarget(book,true,false))
+            room.disconnect()
+            assertFalse(room.hasTeacher)
+            assertNull(room.followTarget(book,true,false))
+        } finally {
+            book.pages.flatMap { it.images }.forEach { File(it.path).delete() }
+        }
+    }
     // Manual anonymous reachability check. Never display or persist the token or image.
     @Test fun anonymousQrOnly() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("rainQr") == "1")

@@ -389,9 +389,6 @@
         <item quantity="other">Las %d páginas</item>
     </plurals>
     <string name="pen_detected_finger_writing_off">Lápiz detectado: tus dedos y la palma ya no escriben, sirven para desplazar y hacer zoom. Puedes volver a activar «Escribir con el dedo» en Gestos.</string>
-    <string name="pen_test_title">Prueba de botones del lápiz</string>
-    <string name="pen_test_help">Pulsa cada botón del lápiz con el lápiz cerca de la pantalla, tocándola y lejos de ella. Abajo aparece todo lo que llega a Folio.</string>
-    <string name="pen_test_now">Ahora: %1$s · botones: %2$s</string>
     <string name="pen_buttons_title">Botones del lápiz</string>
     <string name="pen_button_primary_click">Botón principal (clic)</string>
     <string name="pen_button_secondary_click">Botón secundario (clic)</string>

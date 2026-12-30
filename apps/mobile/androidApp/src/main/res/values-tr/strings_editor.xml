@@ -383,9 +383,6 @@
         <item quantity="other">%d sayfanın tümü</item>
     </plurals>
     <string name="pen_detected_finger_writing_off">Kalem algılandı: parmaklarınız ve avucunuz artık yazmaz, sayfayı kaydırır ve yakınlaştırır. \"Parmakla yaz\" seçeneğini Hareketler\'den yeniden açabilirsiniz.</string>
-    <string name="pen_test_title">Kalem düğmeleri testi</string>
-    <string name="pen_test_help">Kalemin her düğmesine; kalem ekranın hemen üzerindeyken, ekrana değerken ve ekrandan uzaktayken basın. Folio\'ya ulaşan her şey aşağıda listelenir.</string>
-    <string name="pen_test_now">Şimdi: %1$s · düğmeler: %2$s</string>
     <string name="pen_buttons_title">Kalem düğmeleri</string>
     <string name="pen_button_primary_click">Birincil düğme (tıklama)</string>
     <string name="pen_button_secondary_click">İkincil düğme (tıklama)</string>

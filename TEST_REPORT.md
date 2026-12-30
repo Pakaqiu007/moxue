@@ -1,5 +1,22 @@
 # 墨学测试报告 · 2026-12-30
 
+## 1.0.73 共用工具栏和发布检查
+
+- Windows、JDK 21、Gradle 9.9.4。执行 `./build.ps1 -Test -Offline`。shared 406 项、link 33 项全部通过。首次检查发现圈题遮罩使用固定颜色，改为取主题色后已通过。
+- 隔离 Android 模拟器上覆盖安装开发包，冷启动正常。执行 DualPenTest、RainDeskTest、LoginCallbackTest、PaperPanTest、PencilShortcutTest、PenButtonsTest、NotebookPenKeyTest、ReaderPenKeyTest 和 NotebookScrollPenTest 的单指滚动及捏合缩放用例，共 46 项全部通过。测试结束卸载测试 APK。
+- DualPenTest 新建两个临时笔记，左右各写一笔后以 F21（334）模拟双击。副页撤销后只剩主本笔迹，重做恢复副页。两边同步切橡皮、切回书写，在主本再落笔后只撤销主本新增笔迹。完成后清理临时笔记并还原笔键设置。
+- 在模拟器上打开课件与无限草稿，拖分隔条调整宽度，确认[单一顶栏](evidence/dual-shared.png)。从副页矩形圈选后，[核对图片](evidence/dual-preview.png)只显示裁剪区域。未发送。
+- `:androidApp:assembleRelease` 启用 R8 和资源收缩。首次离线构建缺少 lint-gradle，联网按项目锁定版本获取后构建成功。正式 APK 经 apksigner 验签及 `verify-release.ps1` 检查，包名 `org.moxue.notes`，版本 1.0.73 (73)，最低 API 25，包含 arm64-v8a、armeabi-v7a、x86、x86_64。无调试标志、测试 Activity、离线试课入口或示例课件。签名证书 SHA-256 为 `3bf1415129cdcc778b1bbed98ae896107794684d720a7474e05fad0a27d23551`。
+- 在 API 34 x86_64 隔离模拟器安装正式版，冷启动进入中文界面。[双开菜单](evidence/release-menu.png)只有新建、雨课堂、文件导入及笔记选择。新建无限白板，主本和副页各写一笔，点击顶栏撤销只清除副页。正式版与开发包可并存。前述 46 项自动化测试运行于开发包。
+- 本轮没有连接 OPPO 实体手写笔、调用付费模型、授权真实账号或进入线上课程。离线课堂回归使用本地样本。
+
+## 1.0.72-dev 离线试课
+
+- Gradle 离线构建通过，含 arm64-v8a、示例 PDF 和原许可。APK v2 验签通过，Android 14 隔离模拟器覆盖安装、冷启动成功。SHA-256 为 `35D4CBC86B5456458FCC1B8160A4F7E7918CC36F8D952E4CF9BA23A195956EFA`。
+- RainDeskTest、LoginCallbackTest 和 PaperPanTest 合计 15 项设备用例通过，另有 1 项匿名二维码网络测试按默认设置跳过。新增用例验证三页真实 PDF 渲染、独立课件图层、试课未创建在线客户端、手动暂停、圈题保护、恢复跟随、循环及退出。
+- 从[双开入口](evidence/practice-menu.png)打开离线课件，第一页写红线，跟随到第二页。自行回到第一页后，[模拟老师在第三页，批注仍在第一页](evidence/practice-paused.png)。点击[跟随同步到第三页](evidence/practice-sync.png)。圈题期间教师回到首页，完成裁剪后[预览仍是第三页，课件已回首页](evidence/practice-capture.png)。关闭再开试课，批注保留，[摘到主本](evidence/practice-excerpt.png)成功。
+- 本轮无登录、签到、实时课堂、图片上传和模型调用。登录后空列表入口未经真实账号验证。演练只能验证本地界面和翻页处理。
+
 ## 1.0.71-dev 双开学习
 
 - Windows 本机构建脚本使用 -Test -Offline 通过，123 项 Gradle 任务。源码 ZIP 在独立目录解压，使用现有离线依赖与 Gradle 缓存重新 assembleDebug 成功，75 项任务。APK 包名 org.moxue.notes.dev，版本码 71，包含 arm64-v8a，v2 验签通过，已检查 APK 内的 Apache、GPLv3 和 NOTICE 文件。交付 APK 的 SHA-256 为 `97408874F82FB698746FB98A61EA8BB198B339690B4D23D04B9C34E667DE996C`。

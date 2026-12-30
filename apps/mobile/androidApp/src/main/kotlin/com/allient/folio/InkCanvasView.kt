@@ -600,6 +600,8 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     var fingerDrawing: Boolean = false
     /** A pen touched the page (see [FingerDrawing.penUsed]). */
     var onPenDown: (() -> Unit)? = null
+    /** Last intended canvas, independent of keyboard focus (which the toolbar may take). */
+    var onPaperTarget: (() -> Unit)? = null
     /** What the pen's buttons do (see [PenButtonSettings]): holds are applied to the stroke here, clicks go to [onPenButton]. */
     var penButtons = PenButtonSettings()
     /** The pen held still at the end of a stroke draws the line or shape neatly ([recognizeShape]). */
@@ -1450,6 +1452,12 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.pointerCount == 0) return true
         val penTouching = (0 until event.pointerCount).any { isStylus(event.getToolType(it)) }
+        if (onPaperTarget != null && (event.actionMasked == MotionEvent.ACTION_DOWN ||
+                event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylus(event.getToolType(event.actionIndex)))) {
+            if (penTouching || !penProximity.near(event.eventTime)) {
+                onPaperTarget?.invoke()
+            }
+        }
         if (penTouching) { penProximity.touched(event.eventTime); penButtonsChanged(event) }
         if (penTouching && event.actionMasked == MotionEvent.ACTION_DOWN && !hoverStroke) { endHoverActions(event); keepPenKeys() }
         if (penPanning && penTouching && !hoverStroke) {
@@ -1844,7 +1852,10 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     override fun onHoverEvent(event: MotionEvent): Boolean {
         if (event.pointerCount > 0 && isStylus(event.getToolType(0))) {
             penProximity.hovered(event.eventTime) // the hand is about to rest on the screen
-            if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) keepPenKeys()
+            if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
+                onPaperTarget?.invoke()
+                keepPenKeys()
+            }
             penButtonsChanged(event)
             if (activePointerId != MotionEvent.INVALID_POINTER_ID && !hoverErasing) return true
             // "Work while hovering": a held button set to erase or pan works without the nib on the screen.

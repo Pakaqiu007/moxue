@@ -2,7 +2,9 @@
 
 ## 双开与雨课堂
 
-StudyWorkspace 让主编辑器和副本共用 NotebookViewModel，按笔记及页 ID 区分写入，禁止同一笔记同时作为主副本。副本用独立 InkCanvasView 和逐页笔迹撤销栈，保存时读取最新页并只改 strokes。主本摘录经过 StudyInsert 和 applyPage。分栏拖动时只移动引导线，松手重排两个画布和同一个 StudyRoom。圈题只挂载在选中的画布上，由 QuestionCapture 按纸面坐标在本地裁剪。
+仅开发包提供离线试课。示例 PDF 在 src/debug/assets，入口受 BuildConfig.DEBUG 限制。离线试课是本地示例，不创建 RainClient。practiceNotebook 通过 NotebookFiles 处理打包的 rain-practice.pdf。三页底图使用与在线课件相同的锁定图层。RainRoom.startPractice 与 advancePractice 生成本地 hello 和 slide 事件，复用 rainPosition、followTarget、页面切换和批注逻辑。在线课堂按课件标记匹配，试课按练习本 ID 匹配。手动翻页会暂停跟随，圈题期间推迟同步。关闭副本时清除教师状态，练习本留在笔记库中。
+
+StudyWorkspace 让主编辑器和副本共用 NotebookViewModel，按笔记及页 ID 区分写入，禁止同一笔记同时作为主副本。NotebookEditor 持有唯一的笔具、笔按键设置和工具栏，configureSecond 将同一组设置传给副页 InkCanvasView。落笔、有效触摸或悬停切换目标，DeskPage 保存副页当前页的撤销与重做历史。笔键与顶栏通过相同的目标选择逻辑处理。副页 applyPage 读取最新页面后更新笔迹或对象，激光轨迹各自绘制。主本摘录经过 StudyInsert 和 applyPage。分栏拖动时只移动引导线，松手重排两个画布和同一个 StudyRoom。圈题只挂载在选中的画布上，由 QuestionCapture 按纸面坐标在本地裁剪。
 
 RainClass.kt 移植 course_helper 的扫码、在课列表、入课和课件事件。OkHttp 独立会话在内存中处理站点应答，不接入 WebView、模型或浏览器状态。二维码与幻灯片下载限定 HTTPS 和域名，禁重定向，不附会话头。入课必须主动确认，joinIfNotIn 关闭。WebSocket 只解析课件和结束事件。课件页面通过 rain-序号 图层匹配，课件底图锁定，批注保存在 ink 层，媒体文件名随机，链接不持久化。课堂跟随在手动翻页时暂停，圈题期间延迟跳转。
 

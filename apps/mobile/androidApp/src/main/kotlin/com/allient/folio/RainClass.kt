@@ -197,16 +197,60 @@ internal class RainClient(server: String) {
     }
 }
 
+internal const val PRACTICE_TAG = "墨学离线试课-v1"
+
+// A local example document. No RainClient, remote class ID, credentials or server URLs.
+internal fun practiceNotebook(ctx: android.content.Context): Notebook {
+    val temp = File.createTempFile("practice-", ".pdf", ctx.cacheDir)
+    val slides = try {
+        ctx.assets.open("rain-practice.pdf").use { input ->
+            temp.outputStream().use { input.copyTo(it) }
+        }
+        NotebookFiles(ctx).importPdfPages(android.net.Uri.fromFile(temp))
+    } finally { temp.delete() }
+    return Notebook(title="离线试课 · 心形线",tags=listOf(PRACTICE_TAG),pageAspect=slides.pageAspect,
+        pages=slides.pages.mapIndexed { i, p ->
+            val layer = InkLayer("rain-$i", "课件", locked=true)
+            p.copy(layers=listOf(layer, InkLayer("ink","批注")), images=p.images.map { it.copy(layerId=layer.id,z=-100f) })
+        })
+}
+
 internal class RainRoom {
     var client by mutableStateOf<RainClient?>(null)
     var position by mutableStateOf<RainPosition?>(null)
     var deck by mutableStateOf<RainDeck?>(null)
     var status by mutableStateOf("")
     var retry by mutableIntStateOf(0)
-    val online get() = client != null
+    var practiceId by mutableStateOf<String?>(null)
+        private set
+    val practicing get() = practiceId != null
+    val hasTeacher get() = client != null || practicing
+    fun startPractice(book: Notebook) {
+        require(PRACTICE_TAG in book.tags && book.pages.isNotEmpty())
+        disconnect()
+        practiceId=book.id
+        position=rainPosition(jo("op" to "hello","presentation" to "practice","slideindex" to 1),null)
+    }
+    fun advancePractice(book: Notebook) {
+        if(practiceId!=book.id || book.pages.isEmpty()) return
+        val next=((position?.page ?: 0)+1) % book.pages.size
+        position=rainPosition(jo("op" to "slide","slideindex" to next+1),position)
+    }
+    fun followTarget(book: Notebook,follow: Boolean,capturing: Boolean): String? {
+        val target=position ?: return null
+        if(!follow || capturing) return null
+        if(practicing) {
+            if(practiceId!=book.id) return null
+        } else {
+            val active=deck ?: return null
+            if(active.tag !in book.tags || !active.tag.endsWith("-${target.presentation}")) return null
+        }
+        return book.pages.firstOrNull { p -> p.layers.any { it.id=="rain-${target.page}" } }?.id
+    }
     fun disconnect() {
         client?.close()
         client=null
+        practiceId=null
         position=null
         deck=null
         status=""
@@ -214,7 +258,8 @@ internal class RainRoom {
 }
 
 @Composable
-internal fun RainConnection(room: RainRoom,desk: StudyDesk,repo: NotebookViewModel,main: String,panel: StudyPanel) {
+internal fun RainConnection(room: RainRoom,desk: StudyDesk,repo: NotebookViewModel,main: String,panel: StudyPanel,
+                            onPractice: () -> Unit) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     DisposableEffect(room) { onDispose { room.disconnect() } }
@@ -266,6 +311,9 @@ internal fun RainConnection(room: RainRoom,desk: StudyDesk,repo: NotebookViewMod
                 if(lesson==null) {
                     qr?.let { Image(it.asImageBitmap(),"微信扫码登录",Modifier.size(194.dp)) }
                     Text(message,Modifier.padding(vertical=10.dp),fontSize=14.sp)
+                    if(live?.isEmpty()==true) {
+                        if (BuildConfig.DEBUG) FilledTonalButton({ desk.rain=false; onPractice() }) { Text("没有课？离线试课") }
+                    }
                     live?.forEach { item -> FilledTonalButton({confirmed=item},Modifier.fillMaxWidth()) { Text(item.name) } }
                     TextButton({ if(loggingIn) refresh++ else version++ }) { Text(if(loggingIn)"刷新课程" else "刷新二维码") }
                     if(loggingIn) TextButton({ loggingIn=false; version++ }) { Text("重新登录") }
@@ -302,6 +350,12 @@ internal fun RainConnection(room: RainRoom,desk: StudyDesk,repo: NotebookViewMod
             }
         }, confirmButton={ TextButton({ desk.rain=false }) { Text("取消") } })
     }
+    if(room.hasTeacher) {
+        LaunchedEffect(room.deck,room.position,room.practiceId,desk.id,desk.follow,panel.capture) {
+            val showing=repo.notebooks.firstOrNull { it.id==desk.id } ?: return@LaunchedEffect
+            room.followTarget(showing,desk.follow,panel.capture!=null)?.let { desk.pageId=it }
+        }
+    }
     val api=room.client ?: return
     val id=room.position?.presentation
     val deck=room.deck
@@ -336,12 +390,6 @@ internal fun RainConnection(room: RainRoom,desk: StudyDesk,repo: NotebookViewMod
     }
     if(deck==null) return
     val book=repo.notebooks.firstOrNull { it.id==desk.id && deck.tag in it.tags } ?: return
-    LaunchedEffect(deck,room.position,desk.follow,panel.capture) {
-        if(desk.follow && panel.capture==null && deck.tag.endsWith("-$id")) {
-            val target=room.position?.page ?: return@LaunchedEffect
-            desk.pageId=book.pages.firstOrNull { p -> p.layers.any { it.id=="rain-$target" } }?.id
-        }
-    }
     val page=book.pages.firstOrNull { it.id==desk.pageId } ?: book.pages.first()
     LaunchedEffect(deck,page.id,room.retry) {
         val layer=page.layers.firstOrNull { it.id.startsWith("rain-") }?.id ?: return@LaunchedEffect

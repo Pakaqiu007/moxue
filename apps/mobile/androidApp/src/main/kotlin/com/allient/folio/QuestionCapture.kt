@@ -14,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -112,13 +111,14 @@ internal fun QuestionCapture(panel:StudyPanel,pages:List<NotebookPage>,page:Note
             } finally {working=false}
         }
     }
+    val outline = androidx.compose.material3.MaterialTheme.colorScheme.primary
     val latestGrab by rememberUpdatedState(::grab)
     LaunchedEffect(shape,origin,extent){
         if(shape==QuestionShape.Screen && origin!=null && extent!=Offset.Zero)grab(rectangle(Offset.Zero,extent))
     }
     Box(Modifier.fillMaxSize().onGloballyPositioned {
         origin=it.positionInWindow();extent=Offset(it.size.width.toFloat(),it.size.height.toFloat())
-    }.background(Color(0x100E6153))){
+    }.background(outline.copy(alpha = .063f))){
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize().pointerInput(shape,working,extent){
             if(!working)detectDragGestures(
                 onDragStart={points=listOf(it)},
@@ -134,8 +134,8 @@ internal fun QuestionCapture(panel:StudyPanel,pages:List<NotebookPage>,page:Note
                 val path=androidx.compose.ui.graphics.Path()
                 points.forEachIndexed{i,p->if(i==0)path.moveTo(p.x,p.y)else path.lineTo(p.x,p.y)}
                 path.close()
-                drawPath(path,Color(0x1C118773))
-                drawPath(path,Color(0xFF118773),style=Stroke(2.dp.toPx()))
+                drawPath(path,outline.copy(alpha = .11f))
+                drawPath(path,outline,style=Stroke(2.dp.toPx()))
             }
         }
         Surface(Modifier.align(Alignment.TopCenter).padding(8.dp),shape=RoundedCornerShape(22.dp),shadowElevation=3.dp){

@@ -167,7 +167,7 @@ internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,v
                     DropdownMenuItem(text={Text(shape.label)},onClick={
                         menu=false
                         view?.flushInput()
-                        panel.desk.captureSide=false
+                        panel.desk.captureSide=panel.desk.target!=null
                         panel.capture=shape
                     })
                 }

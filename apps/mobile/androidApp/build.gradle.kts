@@ -102,8 +102,8 @@ android {
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         // fastlane passes -PversionCode (next code on Play) and -PversionName.
-        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 71
-        versionName = (findProperty("versionName") as String?) ?: "1.0.71"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 73
+        versionName = (findProperty("versionName") as String?) ?: "1.0.73"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     packaging {
@@ -145,6 +145,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }
