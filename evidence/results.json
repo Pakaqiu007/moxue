@@ -1,0 +1,138 @@
+[
+  {
+    "q": "我不理解 r=1+cosθ 是怎么画出来的，你能动态演示一下吗？",
+    "deltas": 815,
+    "done": true,
+    "renderers": [
+      "polar",
+      "function"
+    ],
+    "out": [
+      "θ = 2.2619   r = 0.3626   (x, y) = (-0.2311, 0.2794)",
+      "x = 6.2832   f(x) = 2"
+    ],
+    "rejected": 0
+  },
+  {
+    "q": "矩阵乘法的几何意义是什么？",
+    "deltas": 539,
+    "done": true,
+    "renderers": [
+      "matrix"
+    ],
+    "out": [
+      "det = 1.05   面积 × 1.05"
+    ],
+    "rejected": 0
+  },
+  {
+    "q": "为什么定积分可以表示面积？",
+    "deltas": 886,
+    "done": true,
+    "renderers": [
+      "integral",
+      "function",
+      "integral"
+    ],
+    "out": [
+      "左和 6.6914   积分 ≈ 7.5   误差 0.8086",
+      "x = 3   f(x) = 5.5",
+      "左和 1.9063   积分 ≈ 3   误差 1.0938"
+    ],
+    "rejected": 0
+  },
+  {
+    "q": "这道题为什么要用圆环法？请选一个有内孔的例子。",
+    "deltas": 458,
+    "done": true,
+    "renderers": [
+      "washer"
+    ],
+    "out": [
+      "R = 1   r = 1   V = π ∫[0, 1] ((sqrt(x))² − (x)²) dx"
+    ],
+    "rejected": 0
+  },
+  {
+    "q": "PID 三个参数分别有什么作用？",
+    "deltas": 510,
+    "done": true,
+    "renderers": [
+      "pid"
+    ],
+    "out": [
+      "相对目标超调 15.6616% · 调节 8.11 s · 20 s 误差 0.0008"
+    ],
+    "rejected": 0
+  },
+  {
+    "q": "电容经电阻充电为什么越充越慢？让我调电阻和电容。",
+    "deltas": 678,
+    "done": true,
+    "renderers": [
+      "function",
+      "function"
+    ],
+    "out": [
+      "x = 30   f(x) = 1",
+      "x = 30   f(x) = 0"
+    ],
+    "rejected": 0
+  },
+  {
+    "q": "两个频率接近的正弦波相加，为什么声音忽强忽弱？能让我调频率吗？",
+    "deltas": 1236,
+    "done": true,
+    "renderers": [
+      "function",
+      "custom"
+    ],
+    "out": [
+      "x = 0.25   f(x) = 0",
+      "t = 0 s"
+    ],
+    "rejected": 0
+  },
+  {
+    "q": "请画出 z=x²-y²，为什么原点既像谷底又像山顶？",
+    "deltas": 917,
+    "done": true,
+    "renderers": [
+      "geometry"
+    ],
+    "out": [
+      "拖动点  -2, 2  ·  -1, 1  ·  0, 0  ·  1, -1  ·  2, -2  ·  -2, -2  ·  -1, -1  ·  1, 1  ·  2, 2"
+    ],
+    "rejected": 1
+  },
+  {
+    "q": "把刚才的曲线改成玫瑰线，保留原来的控件，动画速度减半。请用 patch 修改。",
+    "deltas": 321,
+    "done": true,
+    "renderers": [
+      "polar",
+      "polar"
+    ],
+    "out": [
+      "θ = 2.2619   r = -0.9823   (x, y) = (0.6261, -0.7569)",
+      "θ = 2.2619   r = -0.9823   (x, y) = (0.6261, -0.7569)"
+    ],
+    "rejected": 0
+  },
+  {
+    "q": "请画出 z=x²-y²，为什么原点既像谷底又像山顶？ 请用可旋转的三维曲面展示。",
+    "deltas": 585,
+    "done": true,
+    "renderers": [
+      "surface",
+      "function",
+      "function"
+    ],
+    "out": [
+      "z = a*(x^2-y^2)",
+      "x = 2.5   f(x) = 6.25",
+      "x = 2.5   f(x) = -6.25"
+    ],
+    "rejected": 0
+  }
+]

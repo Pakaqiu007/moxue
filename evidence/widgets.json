@@ -1,0 +1,362 @@
+[
+  {
+    "version": 1,
+    "id": "cardioid",
+    "title": "心形线 r=1+cosθ 的动态描点",
+    "renderer": "polar",
+    "expression": "1+cos(theta)",
+    "controls": [
+      {
+        "id": "amp",
+        "min": 0.5,
+        "max": 3,
+        "value": 1,
+        "step": 0.1
+      }
+    ],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "cardioidr",
+    "title": "r=1+cosθ 随 θ 的变化",
+    "renderer": "function",
+    "expression": "1+cos(x)",
+    "from": 0,
+    "to": 6.2832,
+    "aux": "0",
+    "controls": [],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "matmul_geo",
+    "title": "矩阵乘法的几何意义：网格与基向量的变形",
+    "renderer": "matrix",
+    "matrix": [
+      1.2,
+      0.5,
+      0.3,
+      1
+    ],
+    "controls": [],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "riemann_area",
+    "title": "黎曼和逼近曲边梯形面积",
+    "renderer": "integral",
+    "expression": "0.5*x^2+1",
+    "from": 0,
+    "to": 3,
+    "n": 8,
+    "controls": [],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "area_slope",
+    "title": "面积增长率等于曲线高度",
+    "renderer": "function",
+    "expression": "0.5*x^2+1",
+    "from": 0,
+    "to": 3,
+    "scale": 6,
+    "aux": "x",
+    "controls": [],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "signed_area",
+    "title": "变号函数的正负面积",
+    "renderer": "integral",
+    "expression": "x^2-2",
+    "from": 0,
+    "to": 3,
+    "n": 12,
+    "controls": [],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "washer_hole",
+    "title": "圆环法：y=√x 与 y=x 绕 x 轴旋转（有内孔）",
+    "renderer": "washer",
+    "expression": "sqrt(x)",
+    "inner": "x",
+    "from": 0,
+    "to": 1,
+    "controls": [],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "pid_demo",
+    "title": "PID 参数阶跃响应",
+    "renderer": "pid",
+    "controls": [],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "rc_charge_vc",
+    "title": "RC充电：电容电压 u_C/U0（R、C可调）",
+    "renderer": "function",
+    "expression": "(1-exp(-x/(R*C)))",
+    "from": 0,
+    "to": 30,
+    "scale": 1.2,
+    "controls": [
+      {
+        "id": "R",
+        "min": 0.2,
+        "max": 10,
+        "value": 2,
+        "step": 0.1
+      },
+      {
+        "id": "C",
+        "min": 0.2,
+        "max": 10,
+        "value": 1,
+        "step": 0.1
+      }
+    ],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "rc_charge_i",
+    "title": "RC充电：瞬时电流 i = (U0/R)·e^(-t/RC)",
+    "renderer": "function",
+    "expression": "(1/R)*exp(-x/(R*C))",
+    "from": 0,
+    "to": 30,
+    "scale": 1.2,
+    "aux": "1/R",
+    "controls": [
+      {
+        "id": "R",
+        "min": 0.2,
+        "max": 10,
+        "value": 2,
+        "step": 0.1
+      },
+      {
+        "id": "C",
+        "min": 0.2,
+        "max": 10,
+        "value": 1,
+        "step": 0.1
+      }
+    ],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "beatEnv",
+    "title": "两正弦波叠加与拍包络",
+    "renderer": "function",
+    "expression": "sin(2*pi*f1*x)+sin(2*pi*f2*x)",
+    "from": 0,
+    "to": 0.25,
+    "scale": 2.6,
+    "aux": "2*cos(pi*(f1-f2)*x)",
+    "controls": [
+      {
+        "id": "f1",
+        "min": 400,
+        "max": 460,
+        "value": 440,
+        "step": 1
+      },
+      {
+        "id": "f2",
+        "min": 400,
+        "max": 460,
+        "value": 444,
+        "step": 1
+      }
+    ],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "sepWaves",
+    "title": "分波与合成波",
+    "renderer": "custom",
+    "expression": "",
+    "controls": [
+      {
+        "id": "f1",
+        "min": 400,
+        "max": 460,
+        "value": 440,
+        "step": 1
+      },
+      {
+        "id": "f2",
+        "min": 400,
+        "max": 460,
+        "value": 444,
+        "step": 1
+      },
+      {
+        "id": "zoom",
+        "min": 0.05,
+        "max": 1,
+        "value": 0.35,
+        "step": 0.01
+      }
+    ],
+    "html": "",
+    "css": "",
+    "js": "var W=600,H=340;var fs=[];\nvar tmax=p.zoom*0.1;function X(t){return 40+(t/tmax)*(W-60);}\nfunction Y(v){return H/2-v*110;}\nvar f1=Number(p.f1),f2=Number(p.f2),ph=t%1*0;\nfor(var i=0;i<=400;i++){var tt=tmax*i/400;var a=Math.sin(2*Math.PI*f1*tt),b=Math.sin(2*Math.PI*f2*tt);fs.push([tt,a,b,a+b]);}\nvar out=[];\nout.push([\"text\",40,18,\"频率 f1=\"+f1+\" Hz  f2=\"+f2+\" Hz\"]);\nout.push([\"text\",40,H-8,\"拍频 |f1-f2| = \"+Math.abs(f1-f2)+\" Hz\"]);\nfor(var k=0;k<fs.length-1;k++){var A=fs[k],B=fs[k+1];\nout.push([\"line\",X(A[0]),Y(A[1]),X(B[0]),Y(B[1]),\"#4da3ff\"]);\nout.push([\"line\",X(A[0]),Y(A[2]),X(B[0]),Y(B[1]),\"#ff8f4d\"]);\nout.push([\"line\",X(A[0]),Y(A[3]),X(B[0]),Y(B[3]),\"#ff4d6d\"]);}\nout.push([\"text\",430,18,\"红=合成 蓝/橙=分波\"]);\nreturn out;",
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "saddle_axes",
+    "title": "鞍点方向：脊线 y=±x 与谷线/峰线",
+    "renderer": "geometry",
+    "expression": "±x",
+    "state": {},
+    "speed": 1,
+    "points": [
+      [
+        -2,
+        2
+      ],
+      [
+        -1,
+        1
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        -1
+      ],
+      [
+        2,
+        -2
+      ],
+      [
+        -2,
+        -2
+      ],
+      [
+        -1,
+        -1
+      ],
+      [
+        1,
+        1
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "controls": []
+  },
+  {
+    "version": 1,
+    "id": "cardioid",
+    "title": "心形线 r=1+cosθ 的动态描点",
+    "renderer": "polar",
+    "expression": "amp*sin(2*theta)",
+    "controls": [
+      {
+        "id": "amp",
+        "min": 0.5,
+        "max": 3,
+        "value": 1,
+        "step": 0.1
+      }
+    ],
+    "state": {
+      "amp": 1,
+      "speed": 0.5
+    },
+    "speed": 0.5
+  },
+  {
+    "version": 1,
+    "id": "rose",
+    "title": "玫瑰线 r=sin(2θ)",
+    "renderer": "polar",
+    "expression": "sin(2*theta)",
+    "controls": [
+      {
+        "id": "k",
+        "min": 1,
+        "max": 8,
+        "value": 2,
+        "step": 1
+      }
+    ],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "saddle3d",
+    "title": "鞍面 z=a(x²-y²)（可旋转）",
+    "renderer": "surface",
+    "expression": "a*(x^2-y^2)",
+    "controls": [
+      {
+        "id": "a",
+        "min": 0.2,
+        "max": 3,
+        "value": 1,
+        "step": 0.1
+      }
+    ],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "saddle_x",
+    "title": "截线 y=0：z=a x²（谷底线）",
+    "renderer": "function",
+    "expression": "a*x^2",
+    "from": -2.5,
+    "to": 2.5,
+    "scale": 8,
+    "controls": [
+      {
+        "id": "a",
+        "min": 0.2,
+        "max": 3,
+        "value": 1,
+        "step": 0.1
+      }
+    ],
+    "state": {}
+  },
+  {
+    "version": 1,
+    "id": "saddle_y",
+    "title": "截线 x=0：z=-a y²（峰顶线）",
+    "renderer": "function",
+    "expression": "-a*x^2",
+    "from": -2.5,
+    "to": 2.5,
+    "scale": 8,
+    "controls": [
+      {
+        "id": "a",
+        "min": 0.2,
+        "max": 3,
+        "value": 1,
+        "step": 0.1
+      }
+    ],
+    "state": {}
+  }
+]

@@ -1,0 +1,20 @@
+# 墨学开发交接
+
+双开改动后运行 RainDeskTest。主副本不能指向同一笔记。副本圈题只取副本可见纸面。雨课堂扫码会话只在内存中保留，禁止记录二维码、课件链接或会话头。入课可能记录出勤，只允许本人明确确认后执行。保留 course_helper 来源和 GPLv3 许可并随包提供对应源码。
+
+原生套索不应触发 AI。QuestionCapture 仅处理当前笔记可见内容。回归时检查图片预览、空白区域、翻页保留会话、分屏拖动、窄屏历史管理和图形上的触屏滚动。不要将课堂生命周期绑定到 page.id。
+
+改画布平移时运行 PaperPanTest 及 NotebookScrollPenTest 相关手势用例。检查小于 100% 的页面、AI 分屏、重置、关闭开关后恢复滑动翻页。
+
+改登录流程后运行 LoginCallbackTest。仅使用本机测试数据，禁止在日志或报告中记录回调网址、账号或凭据。回调单测不等于真实订阅授权通过。
+
+改笔快捷键时在隔离模拟器运行 PencilShortcutTest、PenButtonsTest、NotebookPenKeyTest 和 ReaderPenKeyTest。OPPO Pencil 2 上报 F21（334），华为双击上报 718，保持设置独立。分屏「圈题」应先展示选区并等待确认。
+
+以根 README.md、ARCHITECTURE.md、TEST_REPORT.md、TODO.md 和 CHANGELOG.md 为准。FOLIO_GUIDE.md 是上游参考，并非本分支的发版流程。不要提交 .work、任何密钥、应用私有数据或设备日志。用户原有的 pelican_bicycle.svg 与本项目无关。
+
+- 构建根为 apps/mobile。此 Windows 工作站的 JDK、Gradle 与 Android SDK 在 %LOCALAPPDATA%\MoxueTools。可用 build.ps1 或 Gradle Wrapper。不要复制测试子工程到正式包。
+- 正式课堂源码在 classroom。改 JS、CSS、HTML 或 npm 依赖后执行 npm ci、node build.mjs、node test.mjs。检查生成的 assets/classroom 及许可，重新 assembleDebug、验证签名、覆盖安装并检查冷启动。测试必须区分协议样本、真实服务调用和设备回放。
+- 仅在用户许可的用量内执行收费网络测试。默认使用 DeepSeek，禁止擅自下载替代模型。不可使用浏览器 Cookie、私有订阅接口或在模型提示中传递凭据。勿记录 HTTP 正文、密钥和授权回调。测试程序只能在隔离模拟器上手动启用。
+- 保留手写引擎采样和前缓冲路径。改页面数据应走 applyPage、维护撤销和重做。圈选须先在本机裁剪，展示确认后才能发送。
+- 不允许直接在宿主页面执行模型 JS，也不要向 WebView 暴露任意原生接口。增加 renderer 时同时修改协议提示、校验、持久化与自动测试。外部 HTML 导出须无网络、无账号数据、无历史记录。
+- 上游命名空间 com.allient.folio 与应用 ID org.moxue.notes.dev 不同。不要误装到用户的原版应用。打包时保留 LICENSE、NOTICE.md 和资源许可。

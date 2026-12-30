@@ -1,0 +1,34 @@
+*{box-sizing:border-box}body{--bg:#fff;--ink:#203932;--soft:#edf5f1;--muted:#607772;--edge:#dfe8e4;--accent:#186f60;color:var(--ink);background:var(--bg);margin:0;font:14px/1.65 system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}
+@media(prefers-color-scheme:dark){body{--bg:#17221f;--soft:#233932;--edge:#314b44;--ink:#e2efeb;--muted:#aec4be;--accent:#80d7c2}}
+button,textarea,input{font:inherit;color:inherit;accent-color:var(--accent)}button{cursor:pointer;border:0;border-radius:10px;background:none;color:var(--accent);font-size:13px;font-weight:550;min-height:36px;padding:6px 10px}button:active,button:hover{background:var(--soft)}button:disabled{opacity:.4}header,.bar{display:flex;align-items:center;gap:3px;flex-wrap:wrap}header{border-bottom:1px solid var(--edge);padding:5px 9px;flex-wrap:nowrap}header b,#model{flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}main{flex:1;overflow:auto;padding:15px;scroll-behavior:auto;overflow-anchor:none}article,footer,section{margin:auto;max-width:800px;width:100%}article{margin-bottom:21px;overflow-wrap:anywhere}article.user{background:var(--soft);border-radius:16px 16px 4px 16px;padding:10px 14px;width:fit-content;max-width:min(88%,720px);margin-right:max(0px,50% - 400px);white-space:pre-wrap}small,.actions button{color:var(--muted);font-size:12px}footer{padding:4px 13px 8px}#tips{display:block;text-align:center;margin-top:5px;font-size:11px}#composer,dialog{border:1px solid var(--edge);border-radius:19px;padding:9px;background:var(--bg);color:var(--ink);box-shadow:0 3px 14px #2039320e}textarea{border:0;outline:none;width:100%;resize:vertical;background:transparent;padding:4px 6px}#send,.primary{background:#176c5a;color:white;padding-inline:17px}aside{position:absolute;inset:0 10% 0 0;max-width:380px;padding:14px;background:var(--bg);box-shadow:2px 0 50px #122c2533;overflow:auto;z-index:2}aside div{border-bottom:1px solid var(--edge)}aside div button:first-child{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+dialog{width:min(90%,560px)}dialog::backdrop{background:#13281f55}dialog textarea{border:1px solid var(--edge);border-radius:10px}dialog .bar{justify-content:flex-end}
+.card{margin:12px 0;border:1px solid var(--edge);border-radius:16px;padding:11px;background:var(--bg);overflow:hidden}.expanded{position:fixed;inset:0;z-index:4;overflow:auto;margin:0;border-radius:0}.expanded>*{max-width:900px;margin-inline:auto;display:block}.card b{flex:1}.stage{border:1px solid var(--edge);border-radius:12px;overflow:hidden;margin:7px 0}.stage>div{max-height:116px;overflow:auto;contain:strict;height:70px}canvas{display:block;width:100%;touch-action:none}output{display:block;padding:6px 10px;background:var(--soft);font:500 13px/1.6 system-ui;font-variant-numeric:tabular-nums;white-space:pre-wrap}label{display:flex;align-items:center;gap:9px;font-size:13px;min-height:36px}label input{flex:1;min-width:40px}label span{min-width:48px;text-align:right;font-variant-numeric:tabular-nums}input[type=number]{border:1px solid var(--edge);background:var(--bg);border-radius:6px;padding:4px}.card>.bar:last-child{border-top:1px solid var(--edge);margin-top:6px}
+h2{font-size:20px}h3{font-size:16px}h1{font-size:19px}p{margin:8px 0}pre,.katex-display,table{display:block;overflow:auto;max-width:100%}pre{background:var(--soft);padding:12px;border-radius:10px}td,th{padding:4px 9px;border:1px solid var(--edge)}img{max-width:100%;max-height:300px}#preview img{max-height:110px}#preview{max-height:180px;overflow:auto}section{margin:8vh auto 0;max-width:520px}section button{border:1px solid var(--edge);margin:6px 4px 0 0}section strong{color:var(--accent)}.error{color:#d2704c}.typing{white-space:pre-wrap}.typing:after{content:" ●";color:var(--accent)}
+
+.formula{padding:12px;background:white;color:#203932;min-height:72px;overflow:auto}.formula .katex-display{overflow:visible}
+body{overflow:hidden}main{min-height:0;overflow-x:hidden;overscroll-behavior-y:contain}
+header,footer{flex:none}header button{white-space:nowrap}header b,#model{min-width:0}
+#composer .bar{flex-wrap:nowrap}#composer button{white-space:nowrap;padding-inline:9px}
+select{font:500 12px system-ui;color:var(--accent);background:var(--soft);border:0;border-radius:9px;padding:6px 4px;min-height:34px}
+#preview{max-height:164px}#preview img{max-height:95px;vertical-align:middle}
+body.compact #preview{max-height:92px}body.compact #preview img{max-height:44px}
+#preview img{cursor:zoom-in;outline-offset:-2px;border:1px solid var(--edge);border-radius:9px}
+dialog.inspect{width:min(96%,950px);max-height:92%;overflow:hidden}
+.inspect[open]{display:flex;flex-direction:column;gap:7px}.inspect .bar{justify-content:space-between}
+.inspect>div:nth-child(2){overflow:auto;min-height:0}.inspect img{max-height:none;display:block;margin:auto;cursor:zoom-in}
+.inspect .actual img{max-width:none;cursor:zoom-out}
+.quick{display:flex;overflow-x:auto;gap:5px;margin:4px 0}.quick button{white-space:nowrap;background:var(--soft);font-size:12px}
+#shade{position:fixed;inset:0;background:#10292152;z-index:5}
+aside{position:fixed;inset:0 auto 0 0;width:min(370px,95vw);padding:12px;overflow:hidden;z-index:6}
+aside:not([hidden]){display:flex;flex-direction:column;gap:10px}
+aside div{border:0}aside .bar{flex-wrap:nowrap;flex:none}aside b{flex:1;padding-left:6px}
+aside input{width:100%;border-radius:10px;padding:8px 12px;background:var(--soft);border:1px solid var(--edge)}
+.threads{overflow-y:auto;min-height:0;overscroll-behavior:contain}
+.thread{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px;border-radius:12px;margin:3px 0;border-bottom:1px solid var(--edge)}
+.thread.current{background:var(--soft)}.thread button{padding:7px;min-width:0;min-height:44px;font-size:12px}
+.thread span,.thread small{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.thread span{font-size:14px;color:var(--ink)}.thread small{font-weight:400;font-size:11px}
+.thread button:last-child{color:#be6249}
+canvas,input[type=range]{touch-action:pan-y}
+.expanded canvas.interactive,body.export canvas.interactive{touch-action:none}
+@media(max-width:345px){header,main,footer{padding-inline:7px}header button,#composer button{padding-inline:5px}#composer{padding:5px}#model{font-size:10px}aside{width:100vw}}
