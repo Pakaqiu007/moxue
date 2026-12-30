@@ -2,7 +2,7 @@
 
 基于 [Allient Folio](https://github.com/allient/folio/tree/2f8b7f48decb264a3e6e28bce8c913fc32a2fdb4) 的独立开发版，默认简体中文。开发包名为 `org.moxue.notes.dev`，可与原版并存。支持 Android 7.1 及以上，课堂需要较新的 Android System WebView。建议在平板横屏使用。
 
-[安装包](dist/Moxue-debug.apk) · [交互式极坐标示例](dist/Polar.html) · [实测报告](TEST_REPORT.md) · [已知问题](TODO.md)
+[安装包与示例（Releases）](https://github.com/Pakaqiu007/moxue/releases/latest) · [实测报告](TEST_REPORT.md) · [已知问题](TODO.md) · [开源声明与署名](NOTICE.md)
 
 ![分屏中的笔记和可调曲线](evidence/split.png)
 
@@ -15,7 +15,7 @@
 3. 直接用笔写，副本工具栏可横滑，支持换笔、橡皮、撤销、重做、复位、手指写。**摘到主本** 会把整页和批注合成一张可移动图片，白板则截取当前视野。**圈题** 可选矩形、自由圈选或当前可见内容，先检查缩略图，再决定是否发给模型。
 4. 雨课堂选择站点并用微信扫码，只列出已选且正在上课的课程。确认入课会调用雨课堂签到接口，可能记录出勤。仅在实际上课且允许保存时使用。跟随老师翻页，自己翻页暂停跟随。仅缓存成功打开的页，断线后可从笔记库重开已缓存的页。登录状态只在内存中保存，关闭副本或退出编辑器后需重新扫码。未验证真人登录和直播联调。
 
-本版本移植了 [course_helper](https://github.com/AneryCoft/course_helper/tree/d9dc834962dd72fac09d2efb944bf8643bf7c84e) 的雨课堂课件流程。组合发行版采用 [GPLv3](LICENSE-course_helper-GPL-3.0.txt)，保留原组件许可与 [署名](NOTICE.md)。[对应源码](dist/Moxue-source.zip)
+本版本移植了 [course_helper](https://github.com/AneryCoft/course_helper/tree/d9dc834962dd72fac09d2efb944bf8643bf7c84e) 的雨课堂课件流程。组合发行版采用 [GPLv3](LICENSE-course_helper-GPL-3.0.txt)，保留原组件许可与 [署名](NOTICE.md)。对应源码见 [Releases](https://github.com/Pakaqiu007/moxue/releases/latest) 中的 `Moxue-source.zip` 或本仓库源码。
 
 ## 上手
 
@@ -72,6 +72,17 @@ node test.mjs
 
 经授权的真实 API 验证可在 classroom 运行 `node live.mjs`，从进程环境 DEEPSEEK_API_KEY 或交互终端读取，产生费用。随后运行 `node replay.mjs`。实际回复写入忽略目录 .work，勿提交。具体结果和测试边界见 [TEST_REPORT.md](TEST_REPORT.md)。
 
+## 鸣谢与开源项目
+
+本项目离不开以下优秀开源项目与社区贡献者的工作，特此致谢并声明来源：
+
+- **[Allient Folio](https://github.com/allient/folio/tree/2f8b7f48decb264a3e6e28bce8c913fc32a2fdb4)**（Apache License 2.0，by Allient and contributors）：本项目基于 Folio 独立二次开发，保留其原生 Android 手写笔记引擎、页面管理、离线存储、PDF/EPUB 阅读器、空间索引及共享 KMP 模块。本项目为独立分支，并非 Allient 官方发行版；原项目说明与致谢完整保留在 [FOLIO.md](FOLIO.md)。
+- **[course_helper](https://github.com/AneryCoft/course_helper/tree/d9dc834962dd72fac09d2efb944bf8643bf7c84e)**（GPLv3，by AneryCoft and contributors）：雨课堂课件适配流程（`RainClass.kt`）基于该项目移植并改写为 Kotlin。
+- **客户端与文档依赖**（承接自 Folio 及新增网络层）：[Jetpack Ink](https://developer.android.com/jetpack/androidx/releases/ink)、[Compose Multiplatform](https://www.jetbrains.com/compose-multiplatform/)、[Readium](https://readium.org)、[PdfiumAndroid](https://github.com/barteksc/PdfiumAndroid)、[PdfBox-Android](https://github.com/TomRoush/PdfBox-Android)、[ML Kit](https://developers.google.com/ml-kit)、[zstd-jni](https://github.com/luben/zstd-jni)、[OkHttp](https://square.github.io/okhttp/) 与 [Okio](https://square.github.io/okio/)（Apache 2.0），以及 [Geist](https://vercel.com/font) 字体。
+- **AI 交互课堂依赖**：[KaTeX](https://katex.org/)（MIT）、[marked](https://github.com/markedjs/marked)（MIT）、[DOMPurify](https://github.com/cure53/DOMPurify)（Apache 2.0 / MPL 2.0）、[html2canvas](https://html2canvas.hertzen.com/)（MIT）、[quickjs-emscripten](https://github.com/justjake/quickjs-emscripten) 与 [QuickJS](https://bellard.org/quickjs/)（MIT）。完整第三方许可文本见 [classroom/NOTICE.txt](apps/mobile/androidApp/src/main/assets/classroom/NOTICE.txt)。
+
 ## 许可
 
-保留 [Apache 2.0](LICENSE)、[上游说明](FOLIO.md)、[版权与改动记录](NOTICE.md) 及资源许可。本项目侧重 Android，保留共用 KMP 模型、空间索引、桌面阅读模块。Windows 编辑与课堂宿主尚未实现。
+- 基于 `course_helper`（GPLv3）移植的雨课堂模块与其余代码组成的**组合发行版**采用 [GPLv3](LICENSE-course_helper-GPL-3.0.txt) 发布，并随 Release 提供对应源码。
+- 保留上游 Folio 的 [Apache 2.0](LICENSE)、[上游说明](FOLIO.md)、[版权与改动记录](NOTICE.md) 及各依赖组件原有许可。
+- 本项目侧重 Android，保留共用 KMP 模型、空间索引、桌面阅读模块；Windows 编辑与课堂宿主尚未实现。
