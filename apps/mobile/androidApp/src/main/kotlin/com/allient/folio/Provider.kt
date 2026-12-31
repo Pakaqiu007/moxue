@@ -135,30 +135,16 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
             if(responses)body.put("reasoning",jo("effort" to it))else body.put("reasoning_effort",it)
         }
         if(cfg.optBoolean("tools") && !input.optBoolean("textOnly")){
-            fun tool(name:String,description:String,properties:JSONObject,required:JSONArray)=
-                jo("name" to name,"description" to description,"parameters" to jo("type" to "object","properties" to properties,"required" to required,"additionalProperties" to false))
-            val widget=tool("show_widget","Render one teaching widget. Pass widget JSON as spec string.",
-                jo("spec" to jo("type" to "string")),JSONArray().put("spec"))
-            val tools=JSONArray().put(if(responses)widget.put("type","function")else jo("type" to "function","function" to widget))
-            if(input.optBoolean("allowActions")){
-                val boxProperties=jo("x" to jo("type" to "number"),"y" to jo("type" to "number"),
-                    "width" to jo("type" to "number"),"height" to jo("type" to "number"),"reason" to jo("type" to "string"))
-                val boxSchema=jo("type" to "array","maxItems" to 24,"items" to jo("type" to "object",
-                    "properties" to boxProperties,"required" to JSONArray().put("x").put("y").put("width").put("height"),
-                    "additionalProperties" to false))
-                val action=tool("create_study_covers","Create spaced-repetition cover boxes over important text on the current page. Use normalized page coordinates. Only call this when the user explicitly asks to mark content for memorization.",
-                    jo("title" to jo("type" to "string"),"boxes" to boxSchema),
-                    JSONArray().put("boxes"))
-                tools.put(if(responses)action.put("type","function")else jo("type" to "function","function" to action))
-            }
-            body.put("tools",tools)
+            val fn=jo("name" to "show_widget","description" to "Render one teaching widget. Pass widget JSON as spec string.",
+                "parameters" to jo("type" to "object","properties" to jo("spec" to jo("type" to "string")),"required" to JSONArray().put("spec"),"additionalProperties" to false))
+            body.put("tools",JSONArray().put(if(responses)fn.put("type","function")else jo("type" to "function","function" to fn)))
         }
         val token=bearer()
         if(stopped)return
         val url=base+if(responses)"/responses" else "/chat/completions"
         val http=connect(url,token,body.toString())
         connection=http
-        val calls=mutableMapOf<Int,Pair<String,StringBuilder>>()
+        val calls=mutableMapOf<Int,StringBuilder>()
         var total=0
         var done=false
         try{
@@ -176,11 +162,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
                     if(event.has("error"))throw ModelFailure("服务端返回错误")
                     if(responses)when(event.optString("type")){
                         "response.output_text.delta","response.refusal.delta"->delta(event.getString("delta"))
-                        "response.output_item.added"->{
-                            val item=event.optJSONObject("item")
-                            if(item?.optString("type")=="function_call") calls[event.optInt("output_index")]=item.optString("name","show_widget") to StringBuilder()
-                        }
-                        "response.function_call_arguments.delta"->calls.getOrPut(event.optInt("output_index")){"show_widget" to StringBuilder()}.second.append(event.getString("delta"))
+                        "response.function_call_arguments.delta"->calls.getOrPut(event.optInt("output_index")){StringBuilder()}.append(event.getString("delta"))
                         "response.completed"->{done=true;break}
                         "response.incomplete","response.failed","error"->throw ModelFailure("生成未完成，请重试")
                     } else {
@@ -189,18 +171,13 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
                         if(!part.isNull("content"))delta(part.getString("content"))
                         part.optJSONArray("tool_calls")?.items()?.forEach { call->
                             val fn=call.getJSONObject("function")
-                            val entry=calls.getOrPut(call.optInt("index")){fn.optString("name","show_widget") to StringBuilder()}
-                            entry.second.append(fn.optString("arguments"))
+                            calls.getOrPut(call.optInt("index")){StringBuilder()}.append(fn.optString("arguments"))
                         }
                     }
                 }
             }
             if(!done&&!stopped)throw ModelFailure("流意外中断")
-            calls.values.forEach { (name,args) ->
-                val data=JSONObject(args.toString())
-                if(name=="show_widget") delta("\n"+fence+"widget\n"+data.getString("spec")+"\n"+fence+"\n")
-                if(name=="create_study_covers") delta("\n"+fence+"action\n"+data.put("type","create_study_covers").toString()+"\n"+fence+"\n")
-            }
+            calls.values.forEach { delta("\n"+fence+"widget\n"+JSONObject(it.toString()).getString("spec")+"\n"+fence+"\n") }
         }finally{http.disconnect();connection=null}
     }
     private val fence=96.toChar().toString().repeat(3)

@@ -1,10 +1,4 @@
-# 墨学测试报告 · 2026-12-31
-
-## 工作区更新 · AI 动作和动画 UI
-
-- `classroom` 执行 `npm ci`、`node build.mjs` 和 `node test.mjs`。组件、窄屏历史、触屏图形滚动、动作协议校验全部通过。
-- Android 执行 `./build.ps1 -Offline`，`assembleDebug` 成功。Kotlin 编译检查通过。当前未做真实模型付费调用，动作回归使用本地协议样本。
-- `create_study_covers` 只接受 1 到 24 个归一化框，越界、过小框和缺少字段会被拒绝。正式应用端再次检查当前可编辑图层，动作落盘使用既有 `applyPage`。
+# 墨学测试报告 · 2026-12-30
 
 ## 1.0.73 共用工具栏和发布检查
 

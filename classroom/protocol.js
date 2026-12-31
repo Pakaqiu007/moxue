@@ -10,9 +10,8 @@ const protocol = [
 'integral 用 expression=f(x),from,to,n，自动求黎曼和。matrix 用 matrix:[a,b,c,d] 实数四元数组，自动编辑和动画。surface 用 expression=f(x,y)。washer 绕x轴，expression为外半径函数，inner为内半径函数，from,to。pid 参数 kp,ki,kd,mass,damping,stiffness，模型 m y″+d y′+k y=u，单位负反馈，阶跃，微分作用于测量。以上自带参数不用重复设 controls。chart 提供 data 数字数组。geometry 提供 points:[[x,y],...]可拖动。steps 提供 steps 字符串数组。',
 '其余物理、几何、任意新内容用 custom，提供 html 静态安全标签、css 简单样式、js 字符串。js 是 QuickJS 函数体，只有参数 p(controls值),t(秒),point([画布点击x,y]),Math。每帧返回数组，每项为 ["line",x1,y1,x2,y2,"#rrggbb"]、["circle",x,y,r,"#rrggbb"] 或 ["text",x,y,"文字"]，画布600×340。无DOM和网络。'
 ].join('\n')
-const toolProtocol='软件动作只在用户明确要求你替他操作笔记时使用。识别背诵重点时可调用 create_study_covers。它只能根据当前附件或当前页面内容给出最多24个页面归一化遮挡框，x、y、width、height 都在 0 到 1 之间，并附 reason。不要臆造页面没有的区域。普通讲题、问答或只要求建议时不要调用。动作会在本机页面上生成可撤销的背诵遮挡。'
-export const system=tutor+'默认只给文字和公式。解题、计算、证明、检查步骤、识别图片或普通追问都不配图。看到题图或之前的组件也不代表需要新图。仅在用户明确要求绘图、演示、修改已有组件，或必须观察动态变化才能理解时，才附一个必要的组件。拿不准时不画图。\n'+protocol+'\n'+toolProtocol
-export const demonstration=tutor+'用户选择了动态演示。请在解释后附一个能操作的教学组件。\n'+protocol+'\n'+toolProtocol
+export const system=tutor+'默认只给文字和公式。解题、计算、证明、检查步骤、识别图片或普通追问都不配图。看到题图或之前的组件也不代表需要新图。仅在用户明确要求绘图、演示、修改已有组件，或必须观察动态变化才能理解时，才附一个必要的组件。拿不准时不画图。\n'+protocol
+export const demonstration=tutor+'用户选择了动态演示。请在解释后附一个能操作的教学组件。\n'+protocol
 const names='sin cos tan asin acos atan exp log sqrt abs floor ceil'.split(' ')
 const goodId=s=>typeof s==='string'&&/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(s)&&!(s in Object.prototype)
 export function parse(src,vars=[]){
@@ -76,14 +75,6 @@ export function validate(raw,prev={}){
  for(const [k,v] of Object.entries(state))if(goodId(k)&&num(v))clean[k]=v
  return {...raw,id,title,version,controls,state:clean}
 }
-export function validateAction(raw){
- if(!raw||raw.type!=="create_study_covers"||!Array.isArray(raw.boxes)||raw.boxes.length<1||raw.boxes.length>24)throw Error("背诵遮挡动作格式不符合要求")
- const boxes=raw.boxes.map(b=>{
-  if(!b||!["x","y","width","height"].every(k=>Number.isFinite(b[k]))||b.x<0||b.y<0||b.width<=.012||b.height<=.012||b.x>1||b.y>1||b.x+b.width>1.01||b.y+b.height>1.01)throw Error("遮挡框超出页面范围")
-  return {x:+b.x.toFixed(5),y:+b.y.toFixed(5),width:+b.width.toFixed(5),height:+b.height.toFixed(5),reason:String(b.reason||"背诵重点").slice(0,80)}
- })
- return {type:raw.type,title:String(raw.title||"AI 背诵重点").slice(0,80),boxes}
-}
 export function blocks(text,previous={}){
  text=text.replace(/\x60{3}markdown\s*\n(\x60{3}(?:widget|json)[\s\S]*?\x60{3})\s*\n\x60{3}/g,'$1')
  let parts=[],last=0
@@ -101,9 +92,6 @@ export function blocks(text,previous={}){
  for(const m of text.matchAll(re)){
   if(m[1]==='json'&&!/"(renderer|patch)"\s*:/.test(m[2]))continue
   parts.push({text:text.slice(last,m.index)});read(m[2]);last=m.index+m[0].length
- }const actions=/\x60{3}action\s*\n?([\s\S]*?)\x60{3}/gi
- for(const m of text.matchAll(actions)){
-  parts.push({text:text.slice(last,m.index)});try{parts.push({action:validateAction(JSON.parse(m[1]))})}catch(e){parts.push({error:e.message.slice(0,110),source:m[1]})};last=m.index+m[0].length
  }
  parts.push({text:text.slice(last)});return parts
 }

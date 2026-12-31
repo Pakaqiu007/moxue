@@ -122,14 +122,6 @@ function card(parent,obj){
  button(tools,'HTML',()=>post('html',{w}))
  button(tools,'追问',()=>quote(w.title+'，组件 '+w.id))
 }
-function actionCard(parent,a){
- const wrap=el('div',parent,null,'action-card'),top=el('div',wrap,null,'bar')
- el('b',top,a.title||'AI 背诵重点');el('small',top,a.boxes.length+' 个遮挡区域')
- el('p',wrap,'AI 根据当前题图标出了适合背诵的内容。添加后可以在笔记的背诵模式中逐个回忆，也能用撤销恢复。')
- const reasons=a.boxes.slice(0,4).map(b=>b.reason).filter(Boolean)
- if(reasons.length)el('small',wrap,'重点：'+reasons.join(' · '))
- button(wrap,'添加到当前页',()=>{post('apply_ai_action',{action:a});wrap.classList.add('applied');notice('已添加背诵遮挡，可回到笔记开始复习')}).className='primary'
-}
 const content=m=>m.parts?m.parts.map(b=>b.w?'\n'+'\x60\x60\x60widget\n'+JSON.stringify(b.w)+'\n\x60\x60\x60\n':b.text??b.source).join(''):m.text
 function clear(){document.querySelectorAll('.plot').forEach(a=>a.dispose?.());main.replaceChildren()}
 function render(){
@@ -158,7 +150,6 @@ function render(){
    for(const b of m.parts){
     try{
      if(b.w)card(item,b.w)
-     if(b.action)actionCard(item,b.action)
      if(b.text)md(item,b.text)
      if(b.error){el('div',item,'组件未运行 · '+b.error,'error');el('pre',item,b.source)}
     }catch{el('small',item,'此段内容无法安全显示')}
@@ -205,7 +196,7 @@ function send(retry=false){
  $('#send').textContent='停止';notice('生成中 · '+profile.model);saveNow();render()
  answerStyle=$('#style').value
  const prompt=answerStyle==='text'?textOnly:answerStyle==='demo'?demonstration:system
- el('article',main,'','typing');post('ask',{request,system:prompt,messages,image,textOnly:answerStyle==='text',allowActions:!!page&&answerStyle!=='text'});attach('')
+ el('article',main,'','typing');post('ask',{request,system:prompt,messages,image,textOnly:answerStyle==='text'});attach('')
 }
 window.receive=d=>{
  switch(d.type){
