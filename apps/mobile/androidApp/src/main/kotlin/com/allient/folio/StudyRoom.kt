@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -49,6 +50,8 @@ internal data class StudyInsert(val pageId:String,val text:String="",val path:St
 internal class StudyPanel(val home:Boolean=false){
     val desk = StudyDesk()
     var capture by mutableStateOf<QuestionShape?>(null)
+    /** The editor owns page mutations requested by the AI classroom. */
+    var aiCommand: ((JSONObject) -> Unit)? = null
     fun maxSplit(available:Dp)=(available-170.dp).coerceAtLeast(available*.6f)
     fun splitWidth(available:Dp)=width.coerceIn(minOf(260.dp,maxSplit(available)),maxSplit(available))
     var mode by mutableIntStateOf(0)
@@ -156,12 +159,18 @@ internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,v
     var menu by remember {mutableStateOf(false)}
     val img=page.images.firstOrNull{it.id==selected&&File(it.path).name.startsWith("lesson-")}
     val split=panel.mode==2&&!panel.minimized
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-        FilledTonalButton({panel.desk.picker=true},contentPadding=PaddingValues(horizontal=10.dp)){
-            Text(if(panel.desk.id==null)"双开" else "换本",fontSize=14.sp)
+    Surface(
+        shape=RoundedCornerShape(18.dp),
+        color=MaterialTheme.colorScheme.surface.copy(alpha=.94f),
+        border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant.copy(alpha=.7f)),
+        shadowElevation=3.dp
+    ) {
+      Row(Modifier.padding(horizontal=4.dp,vertical=3.dp),horizontalArrangement=Arrangement.spacedBy(1.dp)) {
+        TextButton({panel.desk.picker=true},contentPadding=PaddingValues(horizontal=10.dp,vertical=5.dp)){
+            Text(if(panel.desk.id==null)"双开" else "换本",fontSize=13.sp)
         }
         Box {
-            FilledTonalButton({menu=true},contentPadding=PaddingValues(horizontal=13.dp)){Text("圈题",fontSize=14.sp)}
+            TextButton({menu=true},contentPadding=PaddingValues(horizontal=10.dp,vertical=5.dp)){Text("圈题",fontSize=13.sp)}
             DropdownMenu(menu,{menu=false}) {
                 QuestionShape.entries.forEach { shape->
                     DropdownMenuItem(text={Text(shape.label)},onClick={
@@ -173,16 +182,17 @@ internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,v
                 }
             }
         }
-        if(!split||img!=null)FilledTonalButton({
+        if(!split||img!=null)TextButton({
             if(img==null||panel.minimized)panel.show()
             else scope.launch {
                 try { panel.show(withContext(Dispatchers.IO){openWidget(ctx,img)}) }
                 catch(e:CancellationException){throw e}
                 catch(_:Exception){Toast.makeText(ctx,"无法读取组件",Toast.LENGTH_SHORT).show()}
             }
-        },contentPadding=PaddingValues(horizontal=12.dp)){
-            Text(if(panel.minimized)"展开 AI" else if(img!=null)"打开组件" else "AI",fontSize=14.sp)
+        },contentPadding=PaddingValues(horizontal=10.dp,vertical=5.dp)){
+            Text(if(panel.minimized)"展开 AI" else if(img!=null)"打开组件" else "AI",fontSize=13.sp)
         }
+      }
     }
 }
 
@@ -250,6 +260,7 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
             "settings"->configure=true
             "attach"->pick.launch(arrayOf("image/*","text/*","application/json"))
             "stop"->stop()
+            "apply_ai_action"->panel.aiCommand?.invoke(d.getJSONObject("action"))
             "save"->scope.launch(historyIO){
                 try{
                     val out=history.startWrite()

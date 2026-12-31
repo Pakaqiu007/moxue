@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -2687,6 +2688,32 @@ internal fun NotebookEditor(
         }
         if (!showPages && (!focusMode || splitLesson || classroom.minimized) && classroom.capture==null) Box(Modifier.align(Alignment.BottomEnd).padding(start = startInset + 10.dp, end = 14.dp + endInset, bottom = 58.dp)) {
             StudyControls(classroom, page, selectedObjectId, activeCanvas())
+        }
+        classroom.aiCommand = { action ->
+            if (action.optString("type") == "create_study_covers") {
+                val side = classroom.desk.target
+                val target = side?.latest() ?: page
+                val layer = target.layers.lastOrNull { it.visible && !it.locked }
+                val raw = action.optJSONArray("boxes")
+                val covers = if (layer == null || raw == null) emptyList() else (0 until raw.length()).mapNotNull { i ->
+                    val b = raw.optJSONObject(i) ?: return@mapNotNull null
+                    val x = b.optDouble("x", Double.NaN).toFloat()
+                    val y = b.optDouble("y", Double.NaN).toFloat()
+                    val w = b.optDouble("width", Double.NaN).toFloat()
+                    val h = b.optDouble("height", Double.NaN).toFloat()
+                    if (!x.isFinite() || !y.isFinite() || !w.isFinite() || !h.isFinite() || w <= .012f || h <= .012f) return@mapNotNull null
+                    val left = x.coerceIn(0f, .98f); val top = y.coerceIn(0f, .98f)
+                    val right = (x + w).coerceIn(left + StudyCovers.MIN_SIDE, 1f)
+                    val bottom = (y + h).coerceIn(top + StudyCovers.MIN_SIDE, 1f)
+                    InkBlock(kind = InkBlock.Cover, x = left, y = top, width = (right-left).coerceAtMost(1f-left),
+                        height = (bottom-top).coerceAtMost(1f-top), layerId = layer.id, fill = CoverFill,
+                        headerRow = false, headerColumn = false, borderColor = CoverFill, z = PageOrder.INK + target.blocks.size + i + 1f)
+                }.take(24)
+                if (covers.isEmpty()) Toast.makeText(context, "AI 没有给出有效的遮挡区域", Toast.LENGTH_SHORT).show()
+                else if (side != null) side.applyPage { it.copy(blocks = it.blocks + covers) }
+                else if (requireEditableLayer()) applyPage(target.copy(blocks = target.blocks + covers))
+                Toast.makeText(context, if (covers.isEmpty()) "请先确认页面内容" else "已添加 ${covers.size} 个背诵遮挡，可用撤销恢复", Toast.LENGTH_SHORT).show()
+            }
         }
         StudyWorkspace(classroom, repository, notebook.id, page.id, header, laser, fingerDrawing, ::configureSecond) { addition ->
                 if (page.id != addition.pageId || !requireEditableLayer()) return@StudyWorkspace

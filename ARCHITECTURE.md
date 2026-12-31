@@ -28,6 +28,10 @@ Android 主代码在 apps/mobile/androidApp/src/main/kotlin/com/allient/folio。
 
 ## 消息协议 v1
 
+AI 课堂保留 widget 文本协议，并增加受限的 action 围栏。当前支持 `create_study_covers`，模型只能提交最多 24 个 0 到 1 之间的页面归一化框和简短理由。WebView 先校验 JSON，再由 Android 端再次校验范围、数量、可编辑图层和当前页。编辑器通过 `StudyPanel.aiCommand` 把动作交给当前页的 `applyPage` 或副页 `DeskPage.applyPage`，所以遮挡具备原生撤销、持久化和背诵复习能力。没有通用 JavaScript bridge，也没有任意原生方法名映射。
+
+动态组件的控制条沿用课堂卡片的边框、圆角、主题色和紧凑按钮。笔记右下的双开、圈题和 AI 入口使用同一套轻量浮层，避免覆盖书写区域。
+
 权威实现为 classroom/protocol.js。消息由多个有序的 text、w 和 error 片段组成。文本支持 Markdown、表格、代码、KaTeX 与受限的 data 图片。组件来自 widget、interactive_widget、带 renderer 或 patch 的 json 围栏、纯 JSON 或 show_widget 工具参数 spec。回答结束后解析，失败时显示错误及原内容。模型决策不依赖问题关键词。纯文本回答无需组件。
 
 组件具有 version、id、title、renderer、可选 controls 和 state。控件含 id、min、max、value、step 及 type。追问使用 patch 指向之前的 id，覆盖指定顶层字段，合并 state，重新校验后保留为新的回答。重新发起对话时把已操作的状态与历史一起序列化。组件参数和动画时间支持保存，恢复后默认暂停。
