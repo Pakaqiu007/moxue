@@ -26,7 +26,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 import kotlin.math.*
 
-internal enum class QuestionShape(val label:String) { Rect("矩形圈题"), Free("自由圈题"), Screen("截取可见笔记") }
+internal enum class QuestionShape(val label:String) { Rect("矩形圈题"), Free("自由圈题"), Screen("截取可见笔记"), Scan("AI 扫屏背诵") }
 
 private data class Sheet(val page:NotebookPage,val x:Float,val y:Float,val width:Float,val height:Float,
                          val clip:RectF)
@@ -50,6 +50,35 @@ private fun sheets(origin:Offset, pages:List<NotebookPage>, active:NotebookPage,
         if(!view.infiniteCanvas && !clip.intersect(x,y,x+w,y+h))return@mapNotNull null
         Sheet(page,x,y,w,h,clip)
     }
+}
+
+// The model only sees the crop. Its output cannot specify a document or page.
+internal class StudyCrop(val page: NotebookPage, val side: Boolean, val area: RectF, val visible: RectF) {
+    fun boxes(json: org.json.JSONArray, layer: String): List<InkBlock> {
+        require(json.length() in 1..24)
+        return List(json.length()) { i ->
+            val b = json.getJSONObject(i)
+            fun num(name: String) = (b.get(name) as Number).toFloat().also { require(it in 0f..1f) }
+            val x = num("x")
+            val y = num("y")
+            val w = num("width")
+            val h = num("height")
+            require(w >= .005f && h >= .005f && x+w <= 1.0001f && y+h <= 1.0001f)
+            val rect = RectF(area.left+x*area.width(),area.top+y*area.height(),
+                area.left+(x+w)*area.width(),area.top+(y+h)*area.height())
+            require(rect.intersect(visible))
+            InkBlock(kind=InkBlock.Cover,layerId=layer,x=rect.left,y=rect.top,width=rect.width(),height=rect.height(),
+                fill=CoverFill,borderColor=CoverFill,headerRow=false,headerColumn=false)
+        }
+    }
+}
+
+private fun cropTarget(points:List<Offset>, layers:List<Sheet>, side:Boolean): StudyCrop? {
+    val bounds = RectF(points.minOf { it.x },points.minOf { it.y },points.maxOf { it.x },points.maxOf { it.y })
+    val sheet = layers.singleOrNull { RectF.intersects(bounds,it.clip) } ?: return null
+    fun local(r: RectF) = RectF((r.left-sheet.x)/sheet.width,(r.top-sheet.y)/sheet.height,
+        (r.right-sheet.x)/sheet.width,(r.bottom-sheet.y)/sheet.height)
+    return StudyCrop(sheet.page,side,local(bounds),local(sheet.clip))
 }
 
 private fun renderCrop(dir:File,points:List<Offset>,sheets:List<Sheet>):String {
@@ -100,27 +129,37 @@ internal fun QuestionCapture(panel:StudyPanel,pages:List<NotebookPage>,page:Note
         val layers=sheets(start,pages,page,canvas,visible,stacked)
         scope.launch {
             try {
-                val image=withContext(Dispatchers.IO){renderCrop(ctx.filesDir,poly,layers)}
-                panel.show(jo("type" to "file","image" to image))
+                if (shape == QuestionShape.Scan) {
+                    val layer = layers.single { it.page.id == page.id }
+                    val visible = RectF(layer.clip)
+                    require(visible.intersect(0f,0f,extent.x,extent.y))
+                    val rect = rectangle(Offset(visible.left,visible.top),Offset(visible.right,visible.bottom))
+                    val crop = requireNotNull(cropTarget(rect,listOf(layer),panel.desk.captureSide))
+                    val image = withContext(Dispatchers.IO){ renderCrop(ctx.filesDir,rect,listOf(layer)) }
+                    panel.scan = ScanPreview(crop,image)
+                } else {
+                    val image=withContext(Dispatchers.IO){renderCrop(ctx.filesDir,poly,layers)}
+                    panel.show(jo("type" to "file","image" to image))
+                }
                 panel.capture=null
             } catch(e:CancellationException){throw e}
             catch(_:Exception){
                 Toast.makeText(ctx,"请在纸面上圈出更大的区域",Toast.LENGTH_SHORT).show()
                 points=emptyList()
-                if(shape==QuestionShape.Screen)panel.capture=null
+                if((shape==QuestionShape.Screen || shape==QuestionShape.Scan))panel.capture=null
             } finally {working=false}
         }
     }
     val outline = androidx.compose.material3.MaterialTheme.colorScheme.primary
     val latestGrab by rememberUpdatedState(::grab)
     LaunchedEffect(shape,origin,extent){
-        if(shape==QuestionShape.Screen && origin!=null && extent!=Offset.Zero)grab(rectangle(Offset.Zero,extent))
+        if((shape==QuestionShape.Screen || shape==QuestionShape.Scan) && origin!=null && extent!=Offset.Zero)grab(rectangle(Offset.Zero,extent))
     }
     Box(Modifier.fillMaxSize().onGloballyPositioned {
         origin=it.positionInWindow();extent=Offset(it.size.width.toFloat(),it.size.height.toFloat())
     }.background(outline.copy(alpha = .063f))){
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize().pointerInput(shape,working,extent){
-            if(!working)detectDragGestures(
+            if(!working && shape!=QuestionShape.Scan)detectDragGestures(
                 onDragStart={points=listOf(it)},
                 onDragEnd={latestGrab(points)},onDragCancel={points=emptyList()}
             ){change,_->

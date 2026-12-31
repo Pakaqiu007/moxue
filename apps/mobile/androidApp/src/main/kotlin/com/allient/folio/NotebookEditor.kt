@@ -1795,6 +1795,10 @@ internal fun NotebookEditor(
                     StampPicker(groups, group, { stampGroup = it; preferences.edit().putString("stampGroup", it).apply() }, recentStamps, ::addStamp)
                 }
                 "study" -> {
+                    ToolAction(InkIcon.Study, "AI 扫屏背诵", "识别当前页可见内容，自动遮挡答案和重点") {
+                        sheet = null
+                        classroom.scanPage(activeCanvas())
+                    }
                     // In the order they are used: hide something, practice with it, then the scheduled review.
                     val covers = page.blocks.count { it.kind == InkBlock.Cover }
                     val due = remember(notebook) { dueFlashcards(notebook) }
@@ -1944,6 +1948,9 @@ internal fun NotebookEditor(
     }
     // Read tool state inside the AndroidView update so the two canvases always see the same preset.
     fun configureSecond(v: InkCanvasView, editor: DeskPage) {
+        v.studying = studying
+        v.revealedCovers = revealedCovers.toSet()
+        v.onCoverTapped = ::toggleCover
         v.brush=selectedBrush
         v.threshold=threshold
         v.pressureCurve=pressureCurve; v.pressureCurveEnabled=pressureCurveEnabled
@@ -2647,10 +2654,11 @@ internal fun NotebookEditor(
                             onGrade = ::gradeCard, onDone = { canvas?.flushInput(); endReview() },
                             modifier = Modifier.align(Alignment.TopCenter).padding(12.dp))
                     } else if (studying || mode == CanvasMode.Cover) {
-                        val pageCovers = page.blocks.filter { it.kind == InkBlock.Cover }.map { it.id }
+                        val pageCovers = (page.blocks + desk.secondary?.latest()?.blocks.orEmpty())
+                            .filter { it.kind == InkBlock.Cover }.map { it.id }
                         val shown = pageCovers.count { it in revealedCovers }
                         StudyBar(covering = mode == CanvasMode.Cover && !studying, revealed = shown, total = pageCovers.size,
-                            onRevealAll = { revealedCovers = (revealedCovers + notebook.pages.flatMap { p -> p.blocks.filter { it.kind == InkBlock.Cover }.map { it.id } }).distinct() },
+                            onRevealAll = { revealedCovers = (revealedCovers + pageCovers + notebook.pages.flatMap { p -> p.blocks.filter { it.kind == InkBlock.Cover }.map { it.id } }).distinct() },
                             onHideAll = { revealedCovers = emptyList() },
                             onDone = { canvas?.flushInput(); if (studying) { studying = false; revealedCovers = emptyList() } else mode = CanvasMode.Write },
                             modifier = Modifier.align(Alignment.TopCenter).padding(12.dp))
@@ -2688,6 +2696,32 @@ internal fun NotebookEditor(
         if (!showPages && (!focusMode || splitLesson || classroom.minimized) && classroom.capture==null) Box(Modifier.align(Alignment.BottomEnd).padding(start = startInset + 10.dp, end = 14.dp + endInset, bottom = 58.dp)) {
             StudyControls(classroom, page, selectedObjectId, activeCanvas())
         }
+        classroom.applyCovers = { crop, boxes, start ->
+            val secondary = if (crop.side) requireNotNull(desk.secondary?.takeIf {
+                it.noteId == desk.id && it.pageId == crop.page.id
+            }) else null
+            (secondary?.view ?: canvas)?.flushInput()
+            val current = if (secondary != null) requireNotNull(secondary.latest()) else page
+            require(current == crop.page)
+            val layer = if (secondary == null) activeLayer else current.layers.last { it.visible && !it.locked }.id
+            require(current.layers.any { it.id == layer && it.visible && !it.locked })
+            val covers = crop.boxes(boxes, layer)
+            if (secondary != null) {
+                secondary.applyPage { it.copy(blocks = it.blocks + covers) }
+                desk.sideActive = true
+            } else {
+                desk.sideActive = false
+                applyPage(current.copy(blocks = current.blocks + covers))
+            }
+            if (start) {
+                studying = true
+                reviewing = false
+                revealedCovers = emptyList()
+                mode = CanvasMode.Write
+            }
+            "已添加 ${covers.size} 个遮挡，可整批撤销"
+        }
+        classroom.scan?.let { ScanDialog(classroom,it) }
         StudyWorkspace(classroom, repository, notebook.id, page.id, header, laser, fingerDrawing, ::configureSecond) { addition ->
                 if (page.id != addition.pageId || !requireEditableLayer()) return@StudyWorkspace
                 canvas?.flushInput()

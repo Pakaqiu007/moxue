@@ -1,5 +1,7 @@
 package com.allient.folio
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -43,11 +45,19 @@ import org.json.JSONObject
 private const val origin="https://classroom.invalid"
 private const val asset="classroom/index.html"
 private const val marker=0x4D4F5731
+private val learningIO=Dispatchers.IO.limitedParallelism(1)
 private val historyIO=Dispatchers.IO.limitedParallelism(1)
 
 internal data class StudyInsert(val pageId:String,val text:String="",val path:String="",val replace:String="",val aspect:Float=.567f)
 internal class StudyPanel(val home:Boolean=false){
     val desk = StudyDesk()
+    var scan by mutableStateOf<ScanPreview?>(null)
+    var applyCovers: ((StudyCrop,JSONArray,Boolean) -> String)? = null
+    fun scanPage(view: InkCanvasView?) {
+        view?.flushInput()
+        desk.captureSide=desk.target!=null
+        capture=QuestionShape.Scan
+    }
     var capture by mutableStateOf<QuestionShape?>(null)
     fun maxSplit(available:Dp)=(available-170.dp).coerceAtLeast(available*.6f)
     fun splitWidth(available:Dp)=width.coerceIn(minOf(260.dp,maxSplit(available)),maxSplit(available))
@@ -156,14 +166,21 @@ internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,v
     var menu by remember {mutableStateOf(false)}
     val img=page.images.firstOrNull{it.id==selected&&File(it.path).name.startsWith("lesson-")}
     val split=panel.mode==2&&!panel.minimized
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-        FilledTonalButton({panel.desk.picker=true},contentPadding=PaddingValues(horizontal=10.dp)){
-            Text(if(panel.desk.id==null)"双开" else "换本",fontSize=14.sp)
+    Surface(shape=RoundedCornerShape(14.dp),color=FolioColors.Surface,
+        border=androidx.compose.foundation.BorderStroke(1.dp,ChromeLine),shadowElevation=2.dp) {
+      Row(Modifier.animateContentSize(tween(180)).padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically) {
+        @Composable fun item(icon: InkIcon, label:String, click:()->Unit) {
+            Column(Modifier.widthIn(min=46.dp).heightIn(min=48.dp).clickable(onClick=click).padding(horizontal=4.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                InkSymbol(icon,Modifier.size(17.dp),ChromeInk)
+                Text(label,color=ChromeInk,fontSize=11.sp,lineHeight=15.sp,maxLines=1)
+            }
         }
+        item(InkIcon.SplitCurrent,if(panel.desk.id==null)"双开" else "换本"){panel.desk.picker=true}
         Box {
-            FilledTonalButton({menu=true},contentPadding=PaddingValues(horizontal=13.dp)){Text("圈题",fontSize=14.sp)}
+            item(InkIcon.RectangleSelect,"圈题"){menu=true}
             DropdownMenu(menu,{menu=false}) {
-                QuestionShape.entries.forEach { shape->
+                QuestionShape.entries.filter { it!=QuestionShape.Scan }.forEach { shape->
                     DropdownMenuItem(text={Text(shape.label)},onClick={
                         menu=false
                         view?.flushInput()
@@ -173,16 +190,16 @@ internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,v
                 }
             }
         }
-        if(!split||img!=null)FilledTonalButton({
+        item(InkIcon.Study,"扫屏背诵"){panel.scanPage(view)}
+        if(!split||img!=null)item(InkIcon.Cards,if(panel.minimized)"展开 AI" else if(img!=null)"打开组件" else "AI"){
             if(img==null||panel.minimized)panel.show()
             else scope.launch {
                 try { panel.show(withContext(Dispatchers.IO){openWidget(ctx,img)}) }
                 catch(e:CancellationException){throw e}
                 catch(_:Exception){Toast.makeText(ctx,"无法读取组件",Toast.LENGTH_SHORT).show()}
             }
-        },contentPadding=PaddingValues(horizontal=12.dp)){
-            Text(if(panel.minimized)"展开 AI" else if(img!=null)"打开组件" else "AI",fontSize=14.sp)
         }
+      }
     }
 }
 
@@ -227,6 +244,24 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)io{readInput(ctx,uri)}
     }
+    val library=remember { LearningStore(ctx.applicationContext) }
+    val documents=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            error("正在本机提取文字…")
+            try {
+                send(withContext(learningIO) {
+                    var imported=0
+                    for (uri in uris.take(12)) {
+                        ensureActive()
+                        try { library.importUri(uri); imported++ } catch (_:Exception) { /* report count only */ }
+                    }
+                    val missed=uris.size-imported
+                    library.sources("已加入 $imported 份" + if(missed>0)"，$missed 份未加入，请检查文字层、格式和大小" else "，勾选后使用")
+                })
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){error("无法导入课程资料")}
+        }
+    }
     fun stop(){
         val current=provider;provider=null
         if(current!=null)java.util.concurrent.ForkJoinPool.commonPool().execute{current.stop()}
@@ -249,6 +284,12 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
             }
             "settings"->configure=true
             "attach"->pick.launch(arrayOf("image/*","text/*","application/json"))
+            "documents"->documents.launch(arrayOf("*/*"))
+            "sources","forget","retrieve","collect","deck","readCard","dropCard","grade"->scope.launch {
+                try { send(withContext(learningIO){library.handle(d)}) }
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){send(jo("type" to "libraryError","text" to "操作未完成，请检查资料或缩小题图"))}
+            }
             "stop"->stop()
             "save"->scope.launch(historyIO){
                 try{
@@ -314,7 +355,7 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
     LaunchedEffect(ready,panel.pending){
         if(ready)panel.pending?.let{send(it);panel.pending=null}
     }
-    DisposableEffect(Unit){onDispose{stop();web?.stopLoading();web?.destroy()}}
+    DisposableEffect(Unit){onDispose{stop();CoroutineScope(learningIO).launch { library.close() };web?.stopLoading();web?.destroy()}}
     if(configure)TeacherSettings(vault,cfg,{configure=false}){cfg=it;configure=false;send(jo("type" to "profile","profile" to it.publicProfile()))}
     BackHandler(panel.mode!=0&&!panel.minimized){
         if(panel.home)panel.mode=0 else panel.minimized=true
@@ -393,4 +434,3 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
         }
     }
 }
-

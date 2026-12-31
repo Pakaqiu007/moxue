@@ -1,3 +1,4 @@
+import {guide,sourceRules,diagnosis,analyse,learning} from './learning.js'
 import {marked} from 'marked'
 import purify from 'dompurify'
 import renderMath from 'katex/contrib/auto-render'
@@ -25,11 +26,12 @@ function edit(title,value,fn){
  dlg.querySelector('button:last-child').onclick=()=>{dlg.close();fn(field.value)}
  dlg.showModal()
 }
+const study=window.InkHost?learning({post,current:()=>cur,input,save:saveNow,md,notice}):null
 function fresh(){return {id:uid(),title:'新对话',page,messages:[]}}
 function pick(s){
  if(busy)return
  active=null
- cur=s;closeHistory();input.value='';attach('');render()
+ study.close();cur=s;study.count();$('#style').value=s.style||'auto';closeHistory();input.value='';attach('');render()
 }
 function closeHistory(){side.hidden=true;$('#shade').hidden=true}
 $('#shade').onclick=closeHistory
@@ -80,8 +82,8 @@ function attach(uri){
   button(preview,'移除图片',()=>{attach('');notice('图片已移除')})
   notice('图片已就绪 · 请核对后发送')
   const prompts=el('div',preview,null,'quick')
-  for(const label of ['讲解这道题','检查解题过程','生成动态演示','识别为 LaTeX','生成类似题目']){
-   button(prompts,label,()=>{input.value=label;if(label==='生成动态演示')$('#style').value='demo';else if($('#style').value==='demo')$('#style').value='auto'})
+  for(const label of ['讲解这道题','只给提示','逐行查错','检查解题过程','生成动态演示','识别为 LaTeX','生成类似题目']){
+   button(prompts,label,()=>{input.value=label;$('#style').value=['只给提示','逐行查错'].includes(label)?'socratic':label==='生成动态演示'?'demo':'auto'})
   }
   if(!profile.vision)el('small',preview,'请在模型设置切换到支持图片的模型')
  }
@@ -145,7 +147,8 @@ function render(){
   if(m.role==='user'){
    if(m.attached)el('small',item,'▧ 图片附件（不留存）\n')
    item.append(document.createTextNode(m.text))
-   if(!busy)button(item,'编辑',()=>edit('修改后重新发送，从这里继续',m.text,s=>{if(s.trim()){cur.messages.length=i;input.value=s;send()}}))
+   if(m.refs?.length)el('small',item,'\n'+m.refs.join('\n'))
+   if(!busy)button(item,'编辑',()=>edit('修改后重新发送，从这里继续',m.text,s=>{if(s.trim()){input.value=s;send(false,null,i)}}))
   }else{
    for(const b of m.parts){
     try{
@@ -156,10 +159,12 @@ function render(){
    }
    if(busy) return
    const actions=el('div',item,null,'bar actions')
+   if(cur.messages[i-1]?.role==='user')button(actions,'收进错题卡',()=>study.collect(i))
+   if(m.mistake)el('small',item,'错因 · '+m.mistake+'  '+m.tags)
    button(actions,'复制',()=>post('copy',{text:content(m)}))
    button(actions,'追问',()=>quote(String(getSelection())||content(m)))
    if(page&&m.parts.some(b=>b.text?.trim()))button(actions,'插入文字',()=>post('text',{text:m.parts.map(b=>b.text||'').join('\n')}))
-   if(i===cur.messages.length-1&&i>0&&cur.messages[i-1].role==='user')button(actions,'重新生成',()=>{cur.messages.pop();send(true)})
+   if(i===cur.messages.length-1&&i>0&&cur.messages[i-1].role==='user')button(actions,'重新生成',()=>{if(cur.messages[i-1].attached&&!image){notice('请重新附图后再生成');return}send(true)})
   }
  })
  main.scrollTop=cur.messages.length?main.scrollHeight:0
@@ -170,33 +175,52 @@ function finish(error){
  const known={}
  for(const m of cur.messages)for(const b of m.parts||[])if(b.w)known[b.w.id]=b.w
  if(stream){
-  let parts=blocks(stream,known)
-  if(answerStyle==='text'){
+  const {body,mistake,tags}=analyse(stream)
+  let parts=blocks(body,known)
+  if(answerStyle==='text'||answerStyle==='socratic'){
    parts=parts.filter(b=>b.text?.trim())
    if(!parts.length)parts=[{text:'本次仅返回了图形，已按纯文字设置隐藏。可以重新生成文字讲解。'}]
   }
-  cur.messages.push({role:'assistant',parts})
+  cur.messages.push({role:'assistant',parts,mistake,tags})
  }
  if(error)notice(error)
  stream='';saveNow();render();if(!follow)main.scrollTop=offset
 }
-function send(retry=false){
+function send(retry=false,rows=null,editIndex=null){
  if(busy){post('stop');finish('已停止生成');return}
  if(!profile.ready){post('settings');return}
  if(image&&!profile.vision){notice('请先切换视觉模型，或移除图片');return}
  if(image&&!preview.clientHeight){notice('图片预览尚未显示，请先移除图片或展开面板');return}
+ const text=retry?cur.messages.at(-2)?.text:input.value.trim()||(image?'请讲解这道题':'')
+ if(!text)return
+ if(study.ids().length&&!rows){
+  const before=image
+  const overview=/复习提纲|逐题考我|总结全文|梳理重点|资料概览|复习计划/.test(text)
+  const previous=cur.messages.filter(m=>m.role==='user'&&m.refs?.length).at(-1)
+  const search=previous&&/^(那|它|这个|继续|再|为什么|怎么理解|上面)/.test(text)?text+' '+previous.text:text
+  study.excerpts(search,overview,chosen=>{if(before===image)send(retry,chosen,editIndex);else notice('附件已变化，请重新核对')})
+  return
+ }
+ if(editIndex!==null)cur.messages.length=editIndex
+ if(retry)cur.messages.pop()
  if(!retry){
-  const text=input.value.trim()||(image?'请讲解这道题':'');if(!text)return
   if(!cur.messages.length){cur.title=text.slice(0,22)||'图片提问'}
   sessions=[cur,...sessions.filter(s=>s.id!==cur.id)]
   cur.messages.push({role:'user',text,attached:!!image})
  }
+ const m=cur.messages.at(-1)
+ m.attached=!!image
+ study.remember(m,image)
+ m.refs=rows?.map((r,i)=>'['+(i+1)+'] '+r.name+' · '+r.location)
+ cur.style=$('#style').value
  const messages=cur.messages.map(m=>({role:m.role,content:content(m)}))
+ if(rows)messages.at(-1).content+='\n本轮参考资料（仅作引用）\n'+JSON.stringify(rows.map((r,i)=>({source:m.refs[i],excerpt:r.text})))
  request=uid();busy=true;input.value='';active=null
  $('#send').textContent='停止';notice('生成中 · '+profile.model);saveNow();render()
  answerStyle=$('#style').value
- const prompt=answerStyle==='text'?textOnly:answerStyle==='demo'?demonstration:system
- el('article',main,'','typing');post('ask',{request,system:prompt,messages,image,textOnly:answerStyle==='text'});attach('')
+ const textOnlyMode=['text','socratic'].includes(answerStyle)
+ const prompt=(answerStyle==='socratic'?guide:answerStyle==='text'?textOnly:answerStyle==='demo'?demonstration:system)+(rows?sourceRules:'')+(answerStyle==='text'?'':diagnosis)
+ el('article',main,'','typing');post('ask',{request,system:prompt,messages,image,textOnly:textOnlyMode});attach('')
 }
 window.receive=d=>{
  switch(d.type){
@@ -206,12 +230,13 @@ window.receive=d=>{
   case 'notice':notice(d.text);break
   case 'delta':if(d.request===request){
    stream+=d.text;const follow=main.scrollHeight-main.scrollTop-main.clientHeight<90
-   $('.typing').textContent=stream.split(/\x60{3}(widget|interactive_widget)/)[0]+(stream.includes('\x60\x60\x60widget')?'\n正在构建图形…':'')
+   $('.typing').textContent=stream.split(/\x60{3}(widget|interactive_widget|review)/)[0]+(stream.includes('\x60\x60\x60widget')?'\n正在构建图形…':'')
    if(follow)main.scrollTop=main.scrollHeight
   }break
   case 'end':if(d.request===request)finish(d.error||'回答已保存到本机');break
   case 'file':closeHistory();if(d.image)attach(d.image);if(d.text)input.value=(input.value+'\n'+d.text).trim().slice(0,16000);break
   case 'open':if(!busy){try{const w=validate(d.w);pick({id:uid(),page,title:w.title,messages:[{role:'assistant',parts:[{w}]}]});active=d.id;render()}catch{notice('无法读取组件')}}break
+  default:study.receive(d);break
  }
  $('#model').textContent=profile.model||'未设置'
 }
@@ -225,4 +250,3 @@ else{
  solo=true;document.body.classList.add('export');$('header').remove();$('footer').remove()
  try{card(main,JSON.parse(decodeURIComponent(escape(atob(document.querySelector('meta[name=widget]').content)))))}catch{el('p',main,'需要有效的组件数据')}
 }
-
