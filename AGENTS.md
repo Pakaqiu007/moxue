@@ -1,5 +1,7 @@
 # 墨学开发交接
 
+1.0.75 从 1.0.73 的代码重新实现。扫屏背诵由原生 ScanDialog 单独发起，先核对预览，禁止历史消息或课件触发自动写入。修改学习资料、错题或扫屏后在隔离模拟器执行 LearningTest、DualPenTest 和 RainDeskTest，并在 classroom 运行浏览器回归。真实识别效果、协议样本和设备预览须分开报告。
+
 正式发布使用 org.moxue.notes，开发和测试使用 org.moxue.notes.dev。正式包保留 R8，禁止加入笔键测试页、试课入口、模拟老师或测试课件。发布前核对 APK 签名、包名和不可调试标志。GitHub Release 保持 Moxue.apk 和 Moxue-source.zip 文件名，确保 README 下载链接有效。签名密钥只在仓库外管理。
 
 双开只使用一套笔具，主副页各自保存笔迹和撤销栈。双开与快捷键变更要在隔离模拟器运行 DualPenTest，确认两页互不误撤销。修改下载或使用说明时同步检查 GUIDE.md。

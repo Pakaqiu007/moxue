@@ -1,5 +1,13 @@
 # 墨学架构与协议
 
+## 扫屏背诵与学习资料
+
+QuestionCapture 的 Scan 分支将当前活动页与可见区域相交。StudyCrop 保存纸面范围和页面快照。ScanDialog 独立调用当前视觉模型，输出限定为 create_study_covers 和至多 24 个归一化矩形。校验后从截图映射到纸面，裁剪到可见区。NotebookEditor 核对原页、内容和可写层，整批通过 applyPage 或 DeskPage.applyPage 进入撤销栈。普通聊天、资料和组件无权触发此动作。
+
+LearningStore 在应用私有 SQLite 库 learning.db 保存资料、FTS4 索引和复习卡。导入以文档为事务单位，按页切成最多 960 字符、重叠 120 的片段。中文用单字和相邻双字建索引，英文和数字按词。查询在勾选来源内按命中和原句匹配排序，轮流从不同来源选取。概览按位置抽样。WebView 只收到候选片段，确认后将勾选内容加在当轮用户消息内，受既有上下文长度限制。历史只存关联 ID 和出处，用户主动复制、模型复述的内容除外。
+
+classroom/learning.js 管理引导提示、资料选择、错题卡和复习。可选 review 围栏经字段校验后填错因和标签。图片按消息在内存临时保留最近五张，存卡可选最近三张，卡片序列化后小于 180 万字节。重做默认隐藏背面，交互组件重走 validate 和隔离渲染。评分沿用 SpacedRepetition 和本地日期。
+
 ## 双开与雨课堂
 
 仅开发包提供离线试课。示例 PDF 在 src/debug/assets，入口受 BuildConfig.DEBUG 限制。离线试课是本地示例，不创建 RainClient。practiceNotebook 通过 NotebookFiles 处理打包的 rain-practice.pdf。三页底图使用与在线课件相同的锁定图层。RainRoom.startPractice 与 advancePractice 生成本地 hello 和 slide 事件，复用 rainPosition、followTarget、页面切换和批注逻辑。在线课堂按课件标记匹配，试课按练习本 ID 匹配。手动翻页会暂停跟随，圈题期间推迟同步。关闭副本时清除教师状态，练习本留在笔记库中。
