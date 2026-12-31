@@ -87,9 +87,9 @@ internal class StudyPanel(val home:Boolean=false, val studio:Boolean=home){
     }
 }
 
-internal fun Bitmap.forChat():String{
+internal fun Bitmap.forChat(quality: Int = 88):String{
     val out=ByteArrayOutputStream()
-    try{check(compress(Bitmap.CompressFormat.JPEG,88,out))}finally{recycle()}
+    try{check(compress(Bitmap.CompressFormat.JPEG,quality.coerceIn(70,100),out))}finally{recycle()}
     return "data:image/jpeg;base64,"+out.toByteArray().b64()
 }
 

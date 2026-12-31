@@ -85,7 +85,7 @@ internal class CoachLoopback(
                         check(body.getBoolean("stream") && !body.has("tools"))
                         check(body.getString("model") == "deepseek-flash")
                         check(body.getJSONObject("response_format").getString("type") == "json_object")
-                        check(body.getJSONObject("thinking").getString("type") == "disabled")
+                        check(body.getJSONObject("thinking").getString("type") in setOf("enabled", "disabled"))
                         val messages = body.getJSONArray("messages")
                         check(messages.length() == 2)
                         val content = messages.getJSONObject(1).getJSONArray("content")

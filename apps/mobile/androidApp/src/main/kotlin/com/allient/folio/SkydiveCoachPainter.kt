@@ -282,7 +282,7 @@ internal class SkydiveCoachPainter {
                                 step = coach.sheetSteps.lastOrNull { it.version == reportVersion }?.step ?: 1,
                                 mark = InkMark.ARROW,
                                 span = InkSpan.WHOLE,
-                                primaryLine = activeReport.archive?.summary?.take(100) ?: "检查完成",
+                                primaryLine = cleanPaperSummary(activeReport.archive?.summary) ?: "检查完成",
                                 secondaryLines = emptyList(),
                                 compactGlyph = "✓",
                                 tone = PaperTone.OK,
@@ -771,4 +771,24 @@ internal class SkydiveCoachPainter {
         const val BUBBLE_PAD_Y_REF = 6f * REF_DP
         const val ANIM_DURATION_MS = 360f
     }
+}
+
+/**
+ * Formats a paper-bubble summary without raw mid-word truncation (e.g. cutting "得到阶梯形矩阵" at "得到阶梯").
+ * Keeps up to [maxChars] intact; when longer, cuts cleanly at the last sentence/clause boundary or appends "…".
+ */
+internal fun cleanPaperSummary(raw: String?, maxChars: Int = 160): String? {
+    val clean = raw?.replace(Regex("""\s+"""), " ")?.trim() ?: return null
+    if (clean.isEmpty()) return null
+    if (clean.length <= maxChars) return clean
+    val window = clean.substring(0, maxChars)
+    val sentenceEnd = window.lastIndexOfAny(charArrayOf('。', '！', '？', '；', ';', '!', '?'))
+    if (sentenceEnd >= maxChars / 2) {
+        return window.substring(0, sentenceEnd + 1)
+    }
+    val clauseEnd = window.lastIndexOfAny(charArrayOf('，', ',', '、', ' '))
+    if (clauseEnd >= (maxChars * 2) / 3) {
+        return window.substring(0, clauseEnd).trimEnd('，', ',', '、', ' ') + "…"
+    }
+    return window.trimEnd() + "…"
 }

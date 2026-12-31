@@ -109,7 +109,7 @@ node test.mjs
 
 ### 正式包
 
-在 `apps/mobile` 执行 `./gradlew :androidApp:assembleRelease -PversionCode=81 -PversionName=1.0.81 --no-configuration-cache` 构建正式版。正式包使用 `org.moxue.notes`，开发包使用 `org.moxue.notes.dev`。没有签名配置时产出未签名 APK。自行发行需用自己的 Android 签名密钥，可通过 `FOLIO_UPLOAD_KEYSTORE`、`FOLIO_UPLOAD_KEYSTORE_PASSWORD`、`FOLIO_UPLOAD_KEY_ALIAS`、`FOLIO_UPLOAD_KEY_PASSWORD` 设置，也可对已对齐的未签名包使用 apksigner。请勿上传私钥和配置文件。签名后在仓库根目录执行 `./verify-release.ps1 -Apk <已签名的 APK 路径>`，检查签名、包名、架构、调试标志和测试界面残留。
+在 `apps/mobile` 执行 `./gradlew :androidApp:assembleRelease -PversionCode=82 -PversionName=1.0.82 --no-configuration-cache` 构建正式版。正式包使用 `org.moxue.notes`，开发包使用 `org.moxue.notes.dev`。没有签名配置时产出未签名 APK。自行发行需用自己的 Android 签名密钥，可通过 `FOLIO_UPLOAD_KEYSTORE`、`FOLIO_UPLOAD_KEYSTORE_PASSWORD`、`FOLIO_UPLOAD_KEY_ALIAS`、`FOLIO_UPLOAD_KEY_PASSWORD` 设置，也可对已对齐的未签名包使用 apksigner。请勿上传私钥和配置文件。签名后在仓库根目录执行 `./verify-release.ps1 -Apk <已签名的 APK 路径>`，检查签名、包名、架构、调试标志和测试界面残留。
 
 ### 离线试课（仅开发包）
 

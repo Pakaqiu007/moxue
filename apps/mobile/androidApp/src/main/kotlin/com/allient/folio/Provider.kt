@@ -80,10 +80,158 @@ internal fun HttpsURLConnection.result():JSONObject=try {
 
 internal val sources=listOf("DeepSeek","OpenAI","ChatGPT","兼容接口")
 internal const val publicBase="https://api.openai.com/v1"
+
+/**
+ * User-selectable thinking / reasoning effort presets persisted in profile JSON under `"effort"`.
+ * Backward-compatible: blank / unknown values default to [Auto].
+ */
+internal enum class ThinkingEffort(val key: String, val label: String) {
+    Auto("auto", "自动"),
+    Off("off", "关闭"),
+    Low("low", "低"),
+    Medium("medium", "中"),
+    High("high", "高");
+
+    companion object {
+        const val CONFIG_KEY = "effort"
+        const val AUTO = "auto"
+        const val OFF = "off"
+        const val LOW = "low"
+        const val MEDIUM = "medium"
+        const val HIGH = "high"
+
+        fun fromRaw(raw: String?): ThinkingEffort {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return when (clean) {
+                "", "auto", "default" -> Auto
+                "off", "none", "disabled", "false", "0" -> Off
+                "low", "minimal" -> Low
+                "medium", "med", "mid" -> Medium
+                "high", "xhigh", "max" -> High
+                else -> Auto
+            }
+        }
+
+        /**
+         * Resolves the effective effort (`"off"`, `"low"`, `"medium"`, `"high"`) for a request.
+         * Under [Auto]: `CHECK` and `SOLVE` use `"medium"` for thorough arithmetic verification,
+         * while quick scans / `HINT` / `VISUAL` / `NEXT_STEP` use `"off"` for low latency.
+         */
+        fun resolveEffective(raw: String?, inkCoach: Boolean, coachAction: String): String {
+            val preset = fromRaw(raw)
+            if (preset != Auto) return preset.key
+            val action = coachAction.trim().uppercase()
+            if (inkCoach && (action == InkAction.CHECK.name || action == InkAction.SOLVE.name)) {
+                return MEDIUM
+            }
+            return OFF
+        }
+
+        /**
+         * Pure-Kotlin provider request parameter plan (unit-testable on JVM without Android JSONObject stubs).
+         */
+        data class ProviderThinkingPlan(
+            val deepseekThinking: String? = null, // "enabled" | "disabled" | null
+            val responsesEffort: String? = null,  // "low" | "medium" | "high" | custom | null
+            val chatReasoningEffort: String? = null,
+            val maxTokens: Int? = null,
+            val temperature: Double? = null,
+            val jsonObjectResponse: Boolean = false,
+        )
+
+        fun planForProvider(
+            source: String,
+            model: String,
+            rawEffort: String?,
+            inkCoach: Boolean,
+            studyScan: Boolean,
+            coachAction: String,
+            stripThinkingParams: Boolean = false,
+        ): ProviderThinkingPlan {
+            val responses = source == "ChatGPT" || source == "OpenAI"
+            val trimmed = rawEffort?.trim().orEmpty()
+            val preset = fromRaw(trimmed)
+            val customEffort = trimmed.takeIf {
+                it.isNotBlank() && it.lowercase() !in setOf("auto", "default", "off", "none", "disabled", "false", "0", "low", "minimal", "medium", "med", "mid", "high", "xhigh", "max")
+            }
+            val effectiveEffort = customEffort ?: resolveEffective(trimmed, inkCoach, coachAction)
+            val thinkingEnabled = !stripThinkingParams && effectiveEffort != OFF
+            val modelId = model.lowercase()
+            val isReasoningModel = modelId.contains("reasoner") || modelId.contains("thinking") ||
+                Regex("""(^|[/:\-_])(o1|o3|o4|gpt-5|r1)($|[/:\-_])""").containsMatchIn(modelId)
+
+            if (source == "DeepSeek") {
+                if (studyScan || inkCoach) {
+                    return if (thinkingEnabled && inkCoach) {
+                        ProviderThinkingPlan(
+                            deepseekThinking = "enabled",
+                            maxTokens = 8192,
+                            jsonObjectResponse = true,
+                        )
+                    } else {
+                        ProviderThinkingPlan(
+                            deepseekThinking = if (!stripThinkingParams) "disabled" else null,
+                            maxTokens = if (inkCoach) 4096 else 1500,
+                            temperature = if (inkCoach && !isReasoningModel) 0.0 else null,
+                            jsonObjectResponse = true,
+                        )
+                    }
+                }
+                if (!stripThinkingParams) {
+                    val ds = when {
+                        preset == Off -> "disabled"
+                        preset != Auto || customEffort != null -> "enabled"
+                        else -> null
+                    }
+                    return ProviderThinkingPlan(deepseekThinking = ds)
+                }
+                return ProviderThinkingPlan()
+            }
+            if (responses) {
+                val sendEffort = thinkingEnabled && (preset != Auto || customEffort != null || isReasoningModel)
+                return ProviderThinkingPlan(responsesEffort = if (sendEffort) effectiveEffort else null)
+            }
+            val sendEffort = thinkingEnabled && (preset != Auto || customEffort != null || isReasoningModel)
+            return if (sendEffort) {
+                ProviderThinkingPlan(chatReasoningEffort = effectiveEffort)
+            } else {
+                ProviderThinkingPlan(temperature = if (inkCoach && !isReasoningModel) 0.0 else null)
+            }
+        }
+
+        fun isUnsupportedThinkingError(code: Int, errorBody: String): Boolean {
+            if (code != 400 && code != 422) return false
+            val lower = errorBody.lowercase()
+            return lower.contains("reasoning_effort") || lower.contains("reasoning") ||
+                lower.contains("thinking") || lower.contains("unsupported") || lower.contains("unknown parameter")
+        }
+
+        /** Reads the normalized preset from a model profile JSON. */
+        fun readFromProfile(cfg: JSONObject?): ThinkingEffort =
+            fromRaw(cfg?.optString(CONFIG_KEY, AUTO))
+
+        /** Updates the active model profile in [InkVault] with [preset] (call on Dispatchers.IO). */
+        fun saveToCurrentProfile(vault: InkVault, preset: ThinkingEffort): JSONObject {
+            val source = vault.read("current").optString("source", "DeepSeek")
+            val existing = vault.read("profile-$source").takeIf { it.has("source") } ?: profileFor(source)
+            val updated = JSONObject(existing.toString()).put(CONFIG_KEY, preset.key)
+            vault.write("profile-$source", updated)
+            return updated
+        }
+
+        /** Reads the current active model profile's preset from [InkVault] (call on Dispatchers.IO). */
+        fun readFromCurrentProfile(vault: InkVault): ThinkingEffort {
+            val source = vault.read("current").optString("source", "DeepSeek")
+            val existing = vault.read("profile-$source").takeIf { it.has("source") } ?: profileFor(source)
+            return readFromProfile(existing)
+        }
+    }
+}
+
 internal fun profileFor(source:String)=jo("source" to source,
     "base" to when(source){"DeepSeek"->"https://api.deepseek.com";"兼容接口"->"";else->publicBase},
     "model" to if(source=="DeepSeek")"deepseek-flash" else "",
-    "limit" to 24000,"vision" to (source=="DeepSeek"))
+    "limit" to 24000,"vision" to (source=="DeepSeek"),"effort" to ThinkingEffort.AUTO)
 internal fun JSONObject.acceptsCoachImages() = optBoolean("vision") &&
     !(optString("source") == "DeepSeek" && optString("model").trim() == "deepseek-v4-pro")
 internal fun JSONObject.publicProfile()=jo("model" to optString("model"),"vision" to acceptsCoachImages(),
@@ -94,7 +242,7 @@ internal interface TeachingProvider {
     fun stream(input:JSONObject,delta:(String)->Unit)
     fun stop()
 }
-internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVault):TeachingProvider {
+internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVault?):TeachingProvider {
     private val source=cfg.getString("source")
     private val plan=source=="ChatGPT"
     private val responses=plan||source=="OpenAI"
@@ -102,7 +250,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
     @Volatile private var connection:HttpsURLConnection?=null
     @Volatile private var stopped=false
     override fun stop(){stopped=true;connection?.disconnect()}
-    private fun bearer()=if(plan) ChatLogin(vault).token(cfg.getString("account")) else cfg.getString("key")
+    private fun bearer()=if(plan) ChatLogin(requireNotNull(vault)).token(cfg.getString("account")) else cfg.getString("key")
     override fun models():List<JSONObject>{
         val list=connect("$base/models",bearer()).result().getJSONArray(if(plan)"models" else "data")
         return list.items().filter { !plan||it.optString("visibility")=="list" }.map {
@@ -114,7 +262,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
                 "context" to it.optInt("context_window"))
         }
     }
-    internal fun requestBody(input:JSONObject):JSONObject {
+    internal fun requestBody(input:JSONObject, stripThinkingParams: Boolean = false):JSONObject {
         val body=jo("stream" to true,"model" to cfg.getString("model"))
         val msgs=JSONArray()
         if(responses)body.put("store",false).put("instructions",input.getString("system"))
@@ -141,13 +289,21 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
             m.put("content",JSONArray().put(text).put(img))
         }
         body.put(if(responses)"input" else "messages",msgs)
-        if (source=="DeepSeek" && input.optBoolean("studyScan")) {
-            body.put("thinking",jo("type" to "disabled"))
-                .put("response_format",jo("type" to "json_object"))
-                .put("max_tokens",if (input.optBoolean("inkCoach")) 4096 else 1500)
-        } else cfg.optString("effort").takeIf{it.isNotBlank()}?.let {
-            if(responses)body.put("reasoning",jo("effort" to it))else body.put("reasoning_effort",it)
-        }
+        val plan = ThinkingEffort.planForProvider(
+            source = source,
+            model = cfg.optString("model"),
+            rawEffort = cfg.optString(ThinkingEffort.CONFIG_KEY),
+            inkCoach = input.optBoolean("inkCoach"),
+            studyScan = input.optBoolean("studyScan"),
+            coachAction = input.optString("coachAction"),
+            stripThinkingParams = stripThinkingParams,
+        )
+        plan.deepseekThinking?.let { body.put("thinking", jo("type" to it)) }
+        if (plan.jsonObjectResponse) body.put("response_format", jo("type" to "json_object"))
+        plan.maxTokens?.let { body.put("max_tokens", it) }
+        plan.responsesEffort?.let { body.put("reasoning", jo("effort" to it)) }
+        plan.chatReasoningEffort?.let { body.put("reasoning_effort", it) }
+        plan.temperature?.let { body.put("temperature", it) }
         if(cfg.optBoolean("tools") && !input.optBoolean("textOnly")){
             val fn=jo("name" to "show_widget","description" to "Render one teaching widget. Pass widget JSON as spec string.",
                 "parameters" to jo("type" to "object","properties" to jo("spec" to jo("type" to "string")),"required" to JSONArray().put("spec"),"additionalProperties" to false))
@@ -159,36 +315,58 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
 
     internal fun stream(input:JSONObject,dispatch:()->Unit,delta:(String)->Unit){
         val coach=input.optBoolean("inkCoach")
-        val body=requestBody(input)
+        val initialBody=requestBody(input, stripThinkingParams = false)
+        val hasThinkingParam = initialBody.has("reasoning_effort") || initialBody.has("reasoning") || initialBody.has("thinking")
         if(stopped)return
         val token=bearer()
         if(stopped)return
         val url=base+if(responses)"/responses" else "/chat/completions"
-        val payload = body.toString()
-        val http=connect(url,token,payload,onOpen={
-            connection=it
-            if(stopped)throw IOException("cancelled")
-            if(coach) {
-                // Never let the HTTP implementation buffer and replay a submitted image.
-                it.setFixedLengthStreamingMode(payload.toByteArray().size)
-                it.connect()
-                dispatch()
-            }
-        })
-        try{
-            if(coach){
-                when (http.responseCode) {
-                    in 200..299 -> Unit
+
+        fun executeAttempt(body: JSONObject, notifyDispatch: Boolean): Pair<Int, String> {
+            val payload = body.toString()
+            val http=connect(url,token,payload,onOpen={
+                connection=it
+                if(stopped)throw IOException("cancelled")
+                if(coach) {
+                    // Never let the HTTP implementation buffer and replay a submitted image.
+                    it.setFixedLengthStreamingMode(payload.toByteArray().size)
+                    it.connect()
+                    if (notifyDispatch) dispatch()
+                }
+            })
+            try{
+                val code = http.responseCode
+                if (code !in 200..299) {
+                    val errText = runCatching { http.errorStream?.bufferedReader()?.use { it.readText().take(2000) } }.getOrNull().orEmpty()
+                    return code to errText
+                }
+                if(coach){
+                    http.inputStream.bufferedReader().use { reader -> delta(CoachWire.read(reader,responses)) }
+                    return code to ""
+                }
+                http.inputStream.bufferedReader().use { reader -> readEvents(reader,delta) }
+                return code to ""
+            }finally{http.disconnect();connection=null}
+        }
+
+        var (code, errText) = executeAttempt(initialBody, notifyDispatch = true)
+        if (code !in 200..299 && hasThinkingParam && !stopped && ThinkingEffort.isUnsupportedThinkingError(code, errText)) {
+            // Auto-retry ONCE cleanly without thinking/reasoning params so third-party OpenAI-compatible proxies never break.
+            val fallbackBody = requestBody(input, stripThinkingParams = true)
+            val retried = executeAttempt(fallbackBody, notifyDispatch = false)
+            code = retried.first
+            errText = retried.second
+        }
+        if (code !in 200..299) {
+            if (coach) {
+                when (code) {
                     408,504 -> throw CoachFailure(InkError.TIMEOUT)
                     429,in 500..599 -> throw CoachFailure(InkError.PROVIDER_BUSY)
                     else -> throw CoachFailure(InkError.PROVIDER_CONFIG)
                 }
-                http.inputStream.bufferedReader().use { reader -> delta(CoachWire.read(reader,responses)) }
-                return
             }
-            http.ok()
-            http.inputStream.bufferedReader().use { reader -> readEvents(reader,delta) }
-        }finally{http.disconnect();connection=null}
+            throw ModelFailure("HTTP $code · 请检查模型、凭据、额度和参数")
+        }
     }
 
     internal fun readEvents(reader:java.io.BufferedReader,delta:(String)->Unit) {

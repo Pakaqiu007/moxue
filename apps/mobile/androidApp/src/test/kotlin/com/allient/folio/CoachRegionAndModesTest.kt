@@ -335,4 +335,113 @@ class CoachRegionAndModesTest {
         assertTrue(seenSystem.contains("用户已确认图片可读并要求直接作答"))
         assertTrue(seenInput.contains("\"forceSolve\":true"))
     }
+
+    @Test fun checkProtocolRequiresVerificationBeforeErrorsAndParsesMatrixErrorWithRulerBox() {
+        val checkPrompt = CoachProtocol.REGION_CHECK
+        val schemaJson = checkPrompt.substringAfter("返回 JSON：")
+        val verIdx = schemaJson.indexOf("\"verification\"")
+        val errIdx = schemaJson.indexOf("\"errors\":[")
+        assertTrue("REGION_CHECK schema must place verification before errors", verIdx > 0 && errIdx > verIdx)
+        assertTrue(checkPrompt.contains("先独立验算"))
+        assertTrue(checkPrompt.contains("禁止照抄学生写出的结果"))
+
+        val page = NotebookPage(
+            id = "page",
+            texts = listOf(InkText(text = "求向量组 α1, α2, α3, α4 的秩", x = 0.1f, y = 0.1f)),
+        )
+        val sheet = inkSheet(v, page, area, aspect = 1.4f)
+        // Simulated response with <think> block, verification scratchpad before errors, and 0..10 ruler box
+        val reply = """
+            <think>r3-3r1 col 4: -3 - 3*(-2) = +3, not 4, so r(A)=3.</think>
+            {"stem":"求向量组 α1=(-1,2,-3)^T, α2=(2,-6,8)^T, α3=(-1,-3,2)^T, α4=(-2,0,-3)^T 的秩",
+             "verification":"1. 原矩阵 A=[[-1,2,-1,-2],[2,-6,-3,0],[-3,8,2,-3]]; 2. r2+2r1=(0,-2,-5,-4), r3-3r1 第4列: -3-3*(-2)=-3+6=+3，故第三行为(0,2,5,3); 再r3+r2得(0,0,0,-1)，非零行3行，r(A)=3; 3. 学生第3行第4列写成4导致误得r(A)=2。",
+             "errors":[
+               {"id":1,"box":[1.8,4.2,4.4,5.8],"type":"error","shortTip":"r3-3r1 第4列符号算错，应为 +3","detail":"-3 - 3×(-2) = -3 + 6 = +3，不是 4。","knowledgeTag":"矩阵初等行变换","guide":"核对第3行第4列 -3 - 3×(-2) 的符号？","mark":"underline","span":"right"},
+               {"id":2,"box":[1.0,6.8,3.2,7.6],"type":"consequence","dependsOnStep":1}
+             ],
+             "summary":"第1次行变换中第3行第4列符号算错，正确秩应为 r(A)=3。",
+             "problemType":"矩阵的秩",
+             "mistakeTags":["初等行变换符号错误"]}
+        """.trimIndent()
+        val parsed = (CoachProtocol.regionReport(reply, sheet, InkAction.CHECK) as CoachReading.Clear).value
+        assertEquals(2, parsed.overlays.size)
+        assertEquals(1, parsed.firstError?.box?.step)
+        assertEquals(0.18f, parsed.overlays[0].normalizedBox!!.x1, 0.01f)
+        assertEquals(1, parsed.overlays[1].dependsOnStep)
+        assertTrue(parsed.canArchive(v))
+
+        // Full-page default layout uses 1680px long edge for sharp printed minus signs
+        val fullLayout = sheet.regionLayout(withRuler = true)
+        assertEquals(1680, maxOf(fullLayout.contentWidth, fullLayout.contentHeight))
+    }
+
+    @Test fun cleanPaperSummaryNeverChopsMidWordAt100Chars() {
+        val sample = "学生将四个向量按列排成矩阵 A 并做初等行变换：r₁ 首元素化为 1，r₂-2r₁、r₃-3r₁ 得第二行(0,-10,-5,-4)、第三行(0,2,5,4)；再 r₃+r₂ 得第三行为零行，得到阶梯形矩阵，故 r(A)=2。"
+        // 114 chars -> must stay completely intact under 160-char ceiling (no chop at "得到阶梯")
+        val kept = cleanPaperSummary(sample)
+        assertEquals(sample, kept)
+
+        // Very long summary (>160 chars) must break at clean sentence punctuation, never mid-word
+        val veryLong = "步骤完全正确。先把四个向量排成矩阵并完成初等行变换，每一列的正负号与系数计算均核对无误，化简得到行阶梯形矩阵共有两个非零行，因此向量组的秩为二。" +
+            "这里追加一段非常长的补充说明，用来验证超过一百六十个字符后会自动在前面最近的完整句号处优雅截断，而不会在半个词中间生硬截断导致阅读困难，最后再补充一些多余文字确保超过上限。"
+        val trimmed = requireNotNull(cleanPaperSummary(veryLong, maxChars = 160))
+        assertTrue("Expected <= 160 chars, got ${trimmed.length}", trimmed.length <= 160)
+        assertTrue("Should end cleanly with punctuation or ellipsis: $trimmed", trimmed.endsWith("。") || trimmed.endsWith("…"))
+    }
+
+    @Test fun thinkingEffortPresetsResolveAndMapCleanlyAcrossProviders() {
+        assertEquals(ThinkingEffort.Auto, ThinkingEffort.fromRaw(null))
+        assertEquals(ThinkingEffort.Auto, ThinkingEffort.fromRaw(""))
+        assertEquals(ThinkingEffort.Off, ThinkingEffort.fromRaw("off"))
+        assertEquals(ThinkingEffort.Low, ThinkingEffort.fromRaw("low"))
+        assertEquals(ThinkingEffort.Medium, ThinkingEffort.fromRaw("medium"))
+        assertEquals(ThinkingEffort.High, ThinkingEffort.fromRaw("high"))
+
+        // Auto strengthens CHECK and SOLVE to medium, keeps fast scans / HINT off
+        assertEquals("medium", ThinkingEffort.resolveEffective("auto", inkCoach = true, coachAction = "CHECK"))
+        assertEquals("medium", ThinkingEffort.resolveEffective("auto", inkCoach = true, coachAction = "SOLVE"))
+        assertEquals("off", ThinkingEffort.resolveEffective("auto", inkCoach = true, coachAction = "HINT"))
+        assertEquals("off", ThinkingEffort.resolveEffective("auto", inkCoach = false, coachAction = ""))
+
+        // Explicit presets always take precedence
+        assertEquals("off", ThinkingEffort.resolveEffective("off", inkCoach = true, coachAction = "CHECK"))
+        assertEquals("high", ThinkingEffort.resolveEffective("high", inkCoach = true, coachAction = "HINT"))
+        assertEquals("low", ThinkingEffort.resolveEffective("low", inkCoach = true, coachAction = "SOLVE"))
+
+        // Verify provider thinking/reasoning plan across DeepSeek / OpenAI / Compat + fallback strip
+        val dsAutoCheck = ThinkingEffort.planForProvider("DeepSeek", "deepseek-flash", "auto", inkCoach = true, studyScan = true, coachAction = "CHECK")
+        assertEquals("enabled", dsAutoCheck.deepseekThinking)
+        assertEquals(8192, dsAutoCheck.maxTokens)
+        assertNull(dsAutoCheck.temperature)
+        assertTrue(dsAutoCheck.jsonObjectResponse)
+
+        val dsOffCheck = ThinkingEffort.planForProvider("DeepSeek", "deepseek-flash", "off", inkCoach = true, studyScan = true, coachAction = "CHECK")
+        assertEquals("disabled", dsOffCheck.deepseekThinking)
+        assertEquals(4096, dsOffCheck.maxTokens)
+        assertEquals(0.0, dsOffCheck.temperature!!, 1e-6)
+
+        val dsAutoHint = ThinkingEffort.planForProvider("DeepSeek", "deepseek-flash", "auto", inkCoach = true, studyScan = true, coachAction = "HINT")
+        assertEquals("disabled", dsAutoHint.deepseekThinking)
+        assertEquals(0.0, dsAutoHint.temperature!!, 1e-6)
+
+        val oaHigh = ThinkingEffort.planForProvider("OpenAI", "gpt-5", "high", inkCoach = true, studyScan = true, coachAction = "CHECK")
+        assertEquals("high", oaHigh.responsesEffort)
+        assertNull(oaHigh.temperature)
+
+        val oaOff = ThinkingEffort.planForProvider("OpenAI", "gpt-5", "off", inkCoach = true, studyScan = true, coachAction = "CHECK")
+        assertNull(oaOff.responsesEffort)
+
+        val compatHigh = ThinkingEffort.planForProvider("兼容接口", "qwen-vl-max", "high", inkCoach = true, studyScan = true, coachAction = "CHECK")
+        assertEquals("high", compatHigh.chatReasoningEffort)
+        assertNull(compatHigh.temperature)
+        val compatFallback = ThinkingEffort.planForProvider("兼容接口", "qwen-vl-max", "high", inkCoach = true, studyScan = true, coachAction = "CHECK", stripThinkingParams = true)
+        assertNull(compatFallback.chatReasoningEffort)
+        assertEquals(0.0, compatFallback.temperature!!, 1e-6)
+
+        // Unsupported-parameter error detector triggers safe retry only on HTTP 400/422 mentioning reasoning/thinking
+        assertTrue(ThinkingEffort.isUnsupportedThinkingError(400, """{"error":{"message":"Unknown parameter: 'reasoning_effort'"}}"""))
+        assertTrue(ThinkingEffort.isUnsupportedThinkingError(422, "thinking is unsupported for this model"))
+        assertFalse(ThinkingEffort.isUnsupportedThinkingError(401, "invalid api key"))
+        assertFalse(ThinkingEffort.isUnsupportedThinkingError(400, "invalid image base64"))
+    }
 }

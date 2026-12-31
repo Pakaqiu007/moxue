@@ -745,6 +745,8 @@ internal class InkCoachState(
     var confirmBeforeSend by mutableStateOf(InkCoachHooks.requirePreviewConfirm)
     var modelCapability by mutableStateOf<ModelCapabilityStatus?>(null)
         private set
+    var thinkingEffort by mutableStateOf(ThinkingEffort.Auto)
+        private set
 
     var archivedRevision by mutableLongStateOf(-1L)
         private set
@@ -777,8 +779,12 @@ internal class InkCoachState(
 
     fun isUsingProductionTransport(): Boolean = InkCoachHooks.tutorTransportFactory == null
 
-    /** Reads only public capability flags (ready + vision), never logs or exposes credentials. */
+    /** Reads only public capability flags (ready + vision) and current thinking preset, never logs credentials. */
     suspend fun refreshModelCapability() {
+        val loadedEffort = withContext(Dispatchers.IO) {
+            runCatching { ThinkingEffort.readFromCurrentProfile(InkVault(appContext)) }.getOrDefault(ThinkingEffort.Auto)
+        }
+        thinkingEffort = loadedEffort
         if (!isUsingProductionTransport()) {
             modelCapability = ModelCapabilityStatus(ready = true, vision = true, source = "test")
             return
@@ -797,6 +803,13 @@ internal class InkCoachState(
             }.getOrElse { ModelCapabilityStatus(ready = false, vision = false, source = "DeepSeek") }
         }
         modelCapability = cap
+    }
+
+    fun chooseThinkingEffort(preset: ThinkingEffort, scope: CoroutineScope) {
+        thinkingEffort = preset
+        scope.launch(Dispatchers.IO) {
+            runCatching { ThinkingEffort.saveToCurrentProfile(InkVault(appContext), preset) }
+        }
     }
 
     fun productionVisionMissing(): Boolean {
@@ -1761,7 +1774,7 @@ internal fun InkCoachCapsule(
     val scope = rememberCoroutineScope()
     var budgetMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(coach.open) {
+    LaunchedEffect(coach.open, budgetMenu) {
         if (coach.open) coach.refreshModelCapability()
     }
 
@@ -1932,6 +1945,48 @@ internal fun InkCoachCapsule(
                                     coach.chooseBudgetMode(mode)
                                 },
                             )
+                        }
+                        HorizontalDivider(color = ChromeLine)
+                        Column(
+                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                "思考强度 · ${coach.thinkingEffort.label}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = FolioColors.Muted,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ThinkingEffort.entries.forEach { preset ->
+                                    val picked = preset == coach.thinkingEffort
+                                    Surface(
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .testTag("coach-thinking-effort-${preset.key}")
+                                            .clickable {
+                                                coach.chooseThinkingEffort(preset, scope)
+                                                Toast.makeText(ctx, "思考强度已设为「${preset.label}」", Toast.LENGTH_SHORT).show()
+                                            },
+                                        shape = RoundedCornerShape(99.dp),
+                                        color = if (picked) FolioColors.AccentSoft else FolioColors.SurfaceRaised,
+                                        border = BorderStroke(1.dp, if (picked) FolioColors.SageStrong else ChromeLine),
+                                    ) {
+                                        Box(Modifier.padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                preset.label,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (picked) FolioColors.SageText else ChromeInk,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         HorizontalDivider(color = ChromeLine)
                         DropdownMenuItem(

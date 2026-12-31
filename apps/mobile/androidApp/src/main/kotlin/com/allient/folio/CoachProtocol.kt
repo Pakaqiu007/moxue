@@ -27,15 +27,19 @@ internal object CoachProtocol {
     private const val RULER_SPEC = """图片为 1:1 原始纸面区域，外侧窄边框附有 0..10 坐标标尺（0 为内容左/上边，10 为右/下边）。box 为归一化坐标 [x1,y1,x2,y2]，每个数在 0.0 到 1.0 之间（标尺刻度除以 10），满足 x1<x2、y1<y2。"""
     private const val REGION_HINT_STYLE = """每条提示用简洁自然的中文，数学公式用标准 LaTeX（分数用 \frac{分子}{分母}、根号用 \sqrt{...}），不要直接说出最终答案。"""
 
-    const val SOLVE = REGION_RULES + """根据图片中的主体题目给出清晰完整的标准解答（数学公式统一用标准 LaTeX，如 \frac{分子}{分母}、\sqrt{...}、x_{n+1}，禁止 HTML、脚本或链接）。返回 JSON：{"stem":"简短题干","title":"解题标题","steps":[{"title":"步骤标题","content":"推导过程"}],"finalAnswer":"最终答案","keyPoints":["核心考点1"]}。"""
+    const val SOLVE = REGION_RULES + """请先独立核对题干全部数字、正负号与关键运算，再给出清晰完整的标准解答（数学公式统一用标准 LaTeX，如 \frac{分子}{分母}、\sqrt{...}、x_{n+1}，禁止 HTML、脚本或链接）。返回 JSON：{"stem":"简短题干","title":"解题标题","steps":[{"title":"步骤标题","content":"推导过程"}],"finalAnswer":"最终答案","keyPoints":["核心考点1"]}。"""
 
-    const val REGION_HINT = REGION_RULES + RULER_SPEC + REGION_HINT_STYLE + """图片包含题目（可能也有部分手写）。请提取简短题干到 stem（不含答案），用 box 标出关键位置，一次给出 3 到 4 条由浅入深、不泄题的渐进提示 hints（从思路切入到关键公式/变形方向）。返回 JSON：{"stem":"题干","box":[0.1,0.2,0.85,0.55],"direction":"general","mark":"circle","span":"whole","hints":["提示1","提示2","提示3","提示4"]}。"""
+    const val REGION_HINT = REGION_RULES + RULER_SPEC + REGION_HINT_STYLE + """图片包含题目（可能也有部分手写）。请先独立核对题干正负号与关键运算（切勿照抄学生可能算错的中间值），提取简短题干到 stem（不含答案），用 box 标出关键位置，一次给出 3 到 4 条由浅入深、不泄题的渐进提示 hints（从思路切入到关键公式/变形方向）。返回 JSON：{"stem":"题干","box":[0.1,0.2,0.85,0.55],"direction":"general","mark":"circle","span":"whole","hints":["提示1","提示2","提示3","提示4"]}。"""
 
-    const val NEXT_STEP = REGION_RULES + RULER_SPEC + REGION_HINT_STYLE + """图片包含题目（以及学生可能写到一半的手写过程）。如果已有学生手写过程，定位卡住的位置作为 box 并顺着当前步骤给 3 到 4 条下一步引导 hints；如果只有题干还没有手写，请直接给出第一步的起手引导，不要因此返回 needs_review。不要直接给最终答案。返回 JSON：{"stem":"题干","box":[0.12,0.45,0.85,0.78],"direction":"general","mark":"arrow","span":"whole","hints":["提示1","提示2","提示3","提示4"]}。"""
+    const val NEXT_STEP = REGION_RULES + RULER_SPEC + REGION_HINT_STYLE + """图片包含题目（以及学生可能写到一半的手写过程）。请先独立核对正负号与关键运算，再判断学生当前步骤：如果已有学生手写过程，定位卡住或最早偏差的位置作为 box 并顺着当前步骤给 3 到 4 条下一步引导 hints；如果只有题干还没有手写，请直接给出第一步的起手引导，不要因此返回 needs_review。不要直接给最终答案。返回 JSON：{"stem":"题干","box":[0.12,0.45,0.85,0.78],"direction":"general","mark":"arrow","span":"whole","hints":["提示1","提示2","提示3","提示4"]}。"""
 
     const val VISUAL = REGION_RULES + """根据图片中的题目生成一张清晰的纯声明式教学示意图（坐标系函数图像、几何图形/辅助线/角度标注、物理受力或矢量图等）。严禁输出 HTML、SVG 或 JavaScript。坐标使用标准数学笛卡尔坐标系（+Y 向上）。可用元素 type：point(x,y,label,labelPos,color,filled)、segment(x1,y1,x2,y2,color,dashed,label,ticks)、arrow(x1,y1,x2,y2,color,dashed,label)、circle(cx,cy,radius,color,fill,dashed,startAngle,endAngle,label)、polygon(points,color,fill,dashed,label)、polyline(points,color,dashed,smooth,label)、angle(vertex,from,to,rightAngle,label,color)、curve(expr,domain,color,dashed,label,shadeToZero，expr 仅用 x 与 + - * / ^ sin cos tan arcsin arccos arctan sqrt abs ln log exp pi e)、label(x,y,text,color,size)。颜色可选 ink、primary、red、blue、green、orange、purple、teal、gray 或 #RRGGBB。返回 JSON：{"stem":"题干","title":"图标题","caption":"图注说明","xRange":[-5,5],"yRange":[-5,5],"equalAspect":true,"showAxes":true,"showGrid":true,"xLabel":"x","yLabel":"y","elements":[{"type":"curve","expr":"x^2-2*x-3","color":"blue","label":"y=x²-2x-3"}]}。"""
 
-    const val REGION_CHECK = REGION_RULES + RULER_SPEC + """图片包含题目与学生的解答过程。请检查全部手写步骤，找出最早及后续独立错误，用归一化 box 框出出错位置。每个错误给递增整数 id（从1开始）。独立错误写 shortTip、detail、knowledgeTag 和可选 guide；仅沿用前错的后续步骤用 type="consequence" 和 dependsOnStep 指向更早的独立错误 id。若完全正确或图中暂未看到手写解答过程，errors 和 mistakeTags 均返回空数组 []，并在 summary 中如实说明（不要返回 needs_review）。返回 JSON：{"stem":"题干","errors":[{"id":1,"box":[0.12,0.42,0.72,0.56],"type":"error","shortTip":"简要指出错因","detail":"详细纠正过程","knowledgeTag":"知识点","guide":"引导核对的一句话","mark":"underline","span":"whole"},{"id":2,"box":[0.14,0.62,0.62,0.74],"type":"consequence","dependsOnStep":1}],"summary":"总体评价","problemType":"题型","mistakeTags":["错因标签"]}。"""
+    const val REGION_CHECK = REGION_RULES + RULER_SPEC + """图片包含题目与学生的解答过程。严格执行【先独立验算，后输出对错】流程：
+1. 必须在 JSON 中先输出 verification 字段（排在 errors 之前）：先逐项抄录原题全部数字、符号与条件，再按学生每一步所做的运算（尤其是矩阵初等行变换、方程移项、求导积分）逐行逐元素独立重算每一项的加减乘除与正负号（例如 r3-3r1 第4列：-3-3×(-2)=-3+6=+3），求出正确的标准中间结果与最终答案，最后将学生每一步与标准结果逐项比对。禁止照抄学生写出的结果当作真值！
+2. 只要任意中间步骤、单个矩阵元素/正负号、公式变形或最终结论（如秩、解、导数、极限）与你的独立验算不一致，严禁返回 "errors":[]！必须在 errors 中精准标出最早出错处（id 从 1 递增）的归一化 box 坐标、学生错值与正确算式；仅沿用前错的后续步骤用 type="consequence" 和 dependsOnStep 指向更早的独立错误 id。
+3. 仅当全部步骤与最终答案均经逐项核对完全无误，或图中暂未看到手写解答过程时，errors 和 mistakeTags 才返回空数组 []（不要返回 needs_review）；此时 summary 必须简明完整（15～55字，1～2句完整话，勿写冗长复述）。
+返回 JSON：{"stem":"题干","verification":"1. 原题数据与符号；2. 逐项独立演算与标准答案；3. 逐项比对学生每一步找出最早错因","errors":[{"id":1,"box":[0.12,0.42,0.72,0.56],"type":"error","shortTip":"简要指出错因与正确值","detail":"写出学生错值与正确逐项计算过程","knowledgeTag":"知识点","guide":"引导核对的一句话","mark":"underline","span":"whole"},{"id":2,"box":[0.14,0.62,0.62,0.74],"type":"consequence","dependsOnStep":1}],"summary":"简明完整的总体评价","problemType":"题型","mistakeTags":["错因标签"]}。"""
 
     fun regionSystem(action: InkAction, forceSolve: Boolean = false): String {
         val base = when (action) {
@@ -58,6 +62,7 @@ internal object CoachProtocol {
     private val fence = Regex("(?i)```(?:json)?[ \\t]*\\r?\\n([\\s\\S]+?)\\r?\\n```")
     private val looseFence = Regex("(?i)```(?:json)?[ \\t]*\\r?\\n([\\s\\S]+?)\\r?\\n?[ \\t]*```")
     // Match real HTML/XML/script tags & dangerous URLs without falsely matching math inequalities like "-2 < x < 2" or "4-x^2 > 0".
+    private val thinkBlock = Regex("(?is)<think>.*?</think>")
     private val richDangerous = Regex(
         """(?i)(?:</?(?:script|style|iframe|object|embed|svg|img|a|div|span|form|input|button|link|meta|body|html|head|table|video|audio|source|details|marquee|foreignobject)\b[^>]*>|<!--|<!\[CDATA\[|(?:https?|ftp|file|data|javascript|vbscript|intent|content):|www\.|\\(?:href|url|html|include|input|write18|def|require)\b)"""
     )
@@ -170,10 +175,11 @@ internal object CoachProtocol {
         return sb.toString()
     }
 
-    /** Tolerant extractor for 1:1 region 5-mode JSON: handles fenced blocks, raw LaTeX escapes, or brief wrapper text. */
+    /** Tolerant extractor for 1:1 region 5-mode JSON: handles `<think>...</think>`, fenced blocks, raw LaTeX escapes, or brief wrapper text. */
     private fun parseRegionJson(raw: String): JsonObject {
         if (raw.length > 32000) throw CoachFailure(InkError.INCOMPLETE)
-        val text = raw.trim().removePrefix("\uFEFF").trim()
+        val stripped = thinkBlock.replace(raw.trim().removePrefix("\uFEFF"), "").trim()
+        val text = stripped
         if (text.isEmpty()) throw CoachFailure(InkError.NO_REPLY)
         val candidates = buildList {
             fence.matchEntire(text)?.groupValues?.get(1)?.let { add(it.trim()) }
@@ -758,7 +764,7 @@ internal object CoachProtocol {
             }
             if (!seen.add(id)) throw CoachFailure(InkError.STEP_MISMATCH)
             val boxArr = row.getAsJsonArray("box")
-            val normBox = boxArr.toNormalizedBox()
+            val normBox = boxArr.toClampedNormalizedBox() ?: throw IllegalArgumentException("Invalid check box")
             val resolvedBox = sheet.resolveBox(normBox, step = id)
             val rowType = (row.optMathText("type", 24) ?: "error").lowercase()
             val mark = row.optEnumLenient("mark", InkMark.UNDERLINE)

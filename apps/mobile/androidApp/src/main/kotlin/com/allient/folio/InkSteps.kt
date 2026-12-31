@@ -64,7 +64,7 @@ internal data class InkSheet(
     }
 
     /** Compute 1:1 faithful pixel geometry for [area] at [aspect], adding ruler padding strictly outside inner content. */
-    fun regionLayout(maxEdgePx: Int = 1400, withRuler: Boolean = false): InkRegionLayout {
+    fun regionLayout(maxEdgePx: Int = 1680, withRuler: Boolean = false): InkRegionLayout {
         val regionW = area.width.coerceAtLeast(1e-4f)
         val regionH = (area.height * aspect).coerceAtLeast(1e-4f)
         val longSide = max(regionW, regionH)

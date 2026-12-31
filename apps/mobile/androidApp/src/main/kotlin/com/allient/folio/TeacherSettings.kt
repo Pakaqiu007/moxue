@@ -10,6 +10,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -24,7 +28,7 @@ internal fun TeacherSettings(vault:InkVault,initial:JSONObject,close:()->Unit,sa
     var source by remember { mutableStateOf(initial.optString("source","DeepSeek")) }
     val context=LocalContext.current
     Dialog(onDismissRequest=close,properties=DialogProperties(securePolicy=androidx.compose.ui.window.SecureFlagPolicy.SecureOn)){
-        Surface(shape=MaterialTheme.shapes.extraLarge){
+        Surface(Modifier.semantics { testTagsAsResourceId = true }, shape=MaterialTheme.shapes.extraLarge){
             Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text("教学模型",fontSize=18.sp)
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -114,7 +118,7 @@ internal fun TeacherSettings(vault:InkVault,initial:JSONObject,close:()->Unit,sa
                     TextButton({task{refresh()}},enabled=!busy){Text("获取模型与能力")}
                     Column(Modifier.heightIn(max=168.dp).verticalScroll(rememberScrollState())){
                         options.forEach{ m->
-                            TextButton({update("model",m.getString("model"));update("vision",m.optBoolean("vision"));update("effort","");update("levels",m.optString("levels"));update("context",m.optInt("context"))}){
+                            TextButton({update("model",m.getString("model"));update("vision",m.optBoolean("vision"));update("levels",m.optString("levels"));update("context",m.optInt("context"))}){
                                 Text(m.optString("label")+"  "+m.optString("model"),fontSize=12.sp)
                             }
                         }
@@ -123,7 +127,28 @@ internal fun TeacherSettings(vault:InkVault,initial:JSONObject,close:()->Unit,sa
                     Text("上下文窗口 "+cfg.optInt("context").takeIf{it>0}.let{it?:"未知"}+"   推理档位 "+cfg.optString("levels").ifBlank{"由服务决定"},fontSize=11.sp)
                     var limit by remember(cfg.optString("model")){mutableStateOf(cfg.optInt("limit",24000).toString())}
                     OutlinedTextField(limit,{limit=it.filter(Char::isDigit).take(6);update("limit",limit.toIntOrNull()?:24000)},Modifier.fillMaxWidth(),label={Text("对话上限 · 字符")},singleLine=true)
-                    OutlinedTextField(cfg.optString("effort"),{update("effort",it.trim())},Modifier.fillMaxWidth(),label={Text("推理强度 · 留空使用默认值")},singleLine=true)
+                    val selectedEffort = ThinkingEffort.readFromProfile(cfg)
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("思考强度", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ThinkingEffort.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = selectedEffort == preset,
+                                    onClick = { update(ThinkingEffort.CONFIG_KEY, preset.key) },
+                                    label = { Text(preset.label, fontSize = 12.sp) },
+                                    modifier = Modifier.testTag("model-thinking-effort-${preset.key}"),
+                                )
+                            }
+                        }
+                        Text(
+                            "自动模式会在「检查纠错 / 直接解答」时加强思考；高思考更准但耗时稍长",
+                            fontSize = 11.sp,
+                            color = FolioColors.Muted,
+                        )
+                    }
                     Row{Checkbox(cfg.optBoolean("vision"),{update("vision",it)});Text("模型支持图片",Modifier.padding(top=12.dp))}
                     Row{Checkbox(cfg.optBoolean("tools"),{update("tools",it)});Text("启用组件工具调用",Modifier.padding(top=12.dp))}
                     if(!plan && status.isNotEmpty())Text(status,fontSize=13.sp)

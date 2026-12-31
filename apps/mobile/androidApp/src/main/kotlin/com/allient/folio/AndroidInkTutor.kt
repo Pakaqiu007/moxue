@@ -39,7 +39,7 @@ internal fun renderCoachRegionBitmap(
     aspect: Float,
     filesDir: File?,
     withRuler: Boolean = false,
-    maxEdgePx: Int = 1400,
+    maxEdgePx: Int = 1680,
 ): Bitmap {
     require(aspect.isFinite() && aspect > 0f)
     val layout = InkSheet(
@@ -165,7 +165,7 @@ private fun drawOuterRuler(canvas: Canvas, layout: InkRegionLayout) {
 internal fun InkSheet.regionBitmap(
     filesDir: File?,
     withRuler: Boolean = false,
-    maxEdgePx: Int = 1400,
+    maxEdgePx: Int = 1680,
 ): Bitmap {
     val p = page
     if (p != null) {
@@ -259,7 +259,7 @@ internal fun inkTutor(context: Context, limit: Int, transport: CoachTransport = 
                 val bmp = s.regionBitmap(app.filesDir, withRuler = action.usesRuler)
                 val w = bmp.width
                 val h = bmp.height
-                InkRenderedRegion(bmp.forChat(), w, h, action.usesRuler)
+                InkRenderedRegion(bmp.forChat(quality = 92), w, h, action.usesRuler)
             }
         },
     )
@@ -308,8 +308,16 @@ internal suspend fun streamCoach(provider: TeachingProvider, system: String, inp
                             CoachProtocol.instruction(system, List(steps.length()) { steps.getInt(it) })
                         } else system
                     } else system
+                    val coachAction = when (system) {
+                        CoachProtocol.SOLVE -> InkAction.SOLVE.name
+                        CoachProtocol.REGION_HINT, CoachProtocol.HINT -> InkAction.HINT.name
+                        CoachProtocol.VISUAL -> InkAction.VISUAL.name
+                        CoachProtocol.NEXT_STEP -> InkAction.NEXT_STEP.name
+                        CoachProtocol.REGION_CHECK, CoachProtocol.CHECK -> InkAction.CHECK.name
+                        else -> runCatching { org.json.JSONObject(input).optString("mode").uppercase() }.getOrDefault("")
+                    }
                     val request = jo("system" to instructions,"messages" to messages,"textOnly" to true,
-                        "studyScan" to true,"inkCoach" to true)
+                        "studyScan" to true,"inkCoach" to true,"coachAction" to coachAction)
                     if (jpeg != null) request.put("image",jpeg)
                     val text = StringBuilder()
                     val collect: (String) -> Unit = { chunk ->
