@@ -703,7 +703,7 @@ class ReaderActivity : AppCompatActivity() {
                             Box(Modifier.fillMaxSize().fastScrollDrag(fastScroll, stylusDrags = tool == "Read", blocked = { tool != "Read" && penState.blocks(it) },
                                 take = if (tool == "Read") null else ({ penState.pinched = true; penState.takeFingers() }))) {
                             LazyColumn(Modifier.fillMaxSize().documentPinch(gestures.pinch, { factor -> (pdfLiveZoom * factor).coerceIn(zoomState.smallest, PdfScrollZoom.LARGEST) / pdfLiveZoom },
-                                blocked = if (tool == "Read") null else penState::blocks,
+                                blocked = if (tool == "Read") null else penState::blocksNavigation,
                                 take = if (tool == "Read") null else ({ penState.pinched = true; penState.takeFingers() }),
                                 onPenCalledOff = { penState.displacedDown = true }) { factor, from, to ->
                                 // One relayout; the zoom is saved and the pages are rendered sharp at the new size.

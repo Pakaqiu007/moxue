@@ -236,4 +236,19 @@ class PenButtonsTest {
         send(718, 20_000); send(718, 20_000 + PEN_DOUBLE_TAP_MS + 100)
         assertEquals("Taps too far apart are not a double-tap", listOf(PenKey.Primary, PenKey.DoubleTap), seen)
     }
+
+    @Test fun buttonWithoutHoldFiresImmediatelyOnPressAndKeyDown() {
+        val tracker = PenButtonTracker()
+        val noHold = PenButtonSettings(primaryClick = PenClickAction.SwitchEraser, hold = PenHoldAction.None)
+        assertEquals(PenClickAction.SwitchEraser, tracker.update(pen(MotionEvent.ACTION_HOVER_MOVE, MotionEvent.BUTTON_STYLUS_PRIMARY, 1000), noHold))
+        assertNull("Releasing after immediate press does not double-fire", tracker.update(pen(MotionEvent.ACTION_HOVER_MOVE, 0, 1080), noHold))
+
+        val clicks = mutableListOf<PenKey>()
+        fun f21(action: Int, downTime: Long, eventTime: Long = downTime) = KeyEvent(downTime, eventTime, action,
+            KeyEvent.KEYCODE_F21, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        handlePenAwayKey(f21(KeyEvent.ACTION_DOWN, 2000), { false }) { clicks += it; true }
+        assertEquals("Fires on ACTION_DOWN with 0ms wait when hold is None", listOf(PenKey.Primary), clicks)
+        handlePenAwayKey(f21(KeyEvent.ACTION_UP, 2000, 2080), { false }) { clicks += it; true }
+        assertEquals("Release does not double-fire", listOf(PenKey.Primary), clicks)
+    }
 }

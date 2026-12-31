@@ -17,12 +17,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -33,7 +40,8 @@ import java.util.UUID
 import kotlin.math.roundToInt
 
 /** A second page owns its data and selection, never a separate brush or key handler. */
-internal class DeskPage(val noteId: String, val pageId: String, private val repo: NotebookViewModel) {
+internal class DeskPage(val noteId: String, val pageId: String, private val repo: NotebookViewModel,
+                        private val onMutated: () -> Unit = {}) {
     var view: InkCanvasView? = null
     var selected by mutableStateOf(emptySet<String>())
     var objectId: String? = null
@@ -50,6 +58,7 @@ internal class DeskPage(val noteId: String, val pageId: String, private val repo
         undo.add(before)
         redo.clear()
         repo.replacePage(noteId,after,false)
+        onMutated()
     }
     fun step(back: Boolean) {
         view?.flushInput()
@@ -61,6 +70,7 @@ internal class DeskPage(val noteId: String, val pageId: String, private val repo
         selected = emptySet()
         view?.deselectObject()
         repo.replacePage(noteId, from.removeAt(from.lastIndex),false)
+        onMutated()
     }
     fun turn(desk: StudyDesk, delta: Int) {
         val next = note?.pages?.getOrNull(index + delta) ?: return
@@ -72,6 +82,7 @@ internal class DeskPage(val noteId: String, val pageId: String, private val repo
 }
 
 internal class StudyDesk {
+    var onSideMutated: (() -> Unit)? = null
     var secondary by mutableStateOf<DeskPage?>(null)
     var sideActive by mutableStateOf(false)
     val target get() = secondary?.takeIf { sideActive && it.noteId == id }
@@ -86,6 +97,7 @@ internal class StudyDesk {
     var height by mutableStateOf(404.dp)
     var captureSide by mutableStateOf(false)
     var rain by mutableStateOf(false)
+    var rainActive by mutableStateOf(false)
     var pageId by mutableStateOf<String?>(null)
     var follow by mutableStateOf(true)
     val docked get() = id != null && !floating
@@ -103,13 +115,16 @@ internal class StudyDesk {
 internal fun StudyWorkspace(panel: StudyPanel, repo: NotebookViewModel, main: String, destination: String,
                             topInset: Dp, laser: LaserState, fingerDrawing: Boolean,
                             configure: (InkCanvasView, DeskPage) -> Unit,
+                            jumpMain: (String) -> Unit,
+                            coach: InkCoachState? = null,
+                            onCoachOverflow: (List<Int>) -> Unit = {},
+                            onSideOverlayOrigin: (Offset) -> Unit = {},
                             insert: (StudyInsert) -> Unit) {
     val desk = panel.desk
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val note = desk.id?.let { id -> repo.notebooks.firstOrNull { it.id == id && id != main && it.deletedAt == 0L } }
     val rain = remember { RainRoom() }
-    val latestInsert by rememberUpdatedState(insert)
     var importing by remember { mutableStateOf(false) }
     fun select(book: Notebook?) {
         rain.disconnect()
@@ -145,6 +160,7 @@ internal fun StudyWorkspace(panel: StudyPanel, repo: NotebookViewModel, main: St
         }
     }
     if(preparing) AlertDialog(onDismissRequest={},confirmButton={},text={ Text("正在准备离线课件…") })
+    LaunchedEffect(rain.hasTeacher) { desk.rainActive = rain.hasTeacher }
     RainConnection(rain, desk, repo, main, panel, ::practice)
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -166,7 +182,10 @@ internal fun StudyWorkspace(panel: StudyPanel, repo: NotebookViewModel, main: St
             finally { importing = false }
         }
     }
-    if (desk.picker) AlertDialog(onDismissRequest = { desk.picker = false }, title = { Text("双开学习") },
+    if (desk.picker) AlertDialog(
+        onDismissRequest = { desk.picker = false },
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("study-desk-picker"),
+        title = { Text("双开学习") },
         confirmButton = { TextButton({ desk.picker = false }) { Text("取消") } },
         text = {
             Column {
@@ -176,16 +195,10 @@ internal fun StudyWorkspace(panel: StudyPanel, repo: NotebookViewModel, main: St
                     repo.saveNotes(listOf(book) + repo.notebooks)
                     select(book)
                 }, Modifier.fillMaxWidth()) { Text("＋  新建无限白板") }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton({ desk.picker = false; desk.rain = true }, Modifier.weight(1f)) { Text("雨课堂") }
-                    FilledTonalButton({ importer.launch(arrayOf("application/pdf",
-                        "application/vnd.openxmlformats-officedocument.presentationml.presentation")) },
-                        Modifier.weight(1.3f), enabled = !importing, contentPadding = PaddingValues(4.dp)) {
-                        Text(if(importing) "正在导入…" else "PPTX / PDF")
-                    }
-                }
-                if (BuildConfig.DEBUG) TextButton({ practice() },Modifier.fillMaxWidth(),enabled= !importing && !preparing) {
-                    Text("离线试课 · 免登录，不签到")
+                FilledTonalButton({ importer.launch(arrayOf("application/pdf",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation")) },
+                    Modifier.fillMaxWidth().padding(top = 6.dp), enabled = !importing) {
+                    Text(if(importing) "正在导入…" else "导入 PPTX / PDF 课件")
                 }
                 Text("打开另一本笔记",Modifier.padding(vertical = 10.dp),fontSize = 13.sp)
                 LazyColumn(Modifier.heightIn(max = 252.dp)) {
@@ -250,8 +263,8 @@ internal fun StudyWorkspace(panel: StudyPanel, repo: NotebookViewModel, main: St
                         }
                     }
                     key(note.id) {
-                        SecondPaper(panel, note, repo, rain, destination, move, resize, { select(null) },
-                            laser, fingerDrawing, configure) { latestInsert(it) }
+                        SecondPaper(panel, note, repo, rain, move, resize, { select(null) },
+                            laser, fingerDrawing, configure, coach, onCoachOverflow, onSideOverlayOrigin)
                     }
                 }
             }
@@ -259,7 +272,26 @@ internal fun StudyWorkspace(panel: StudyPanel, repo: NotebookViewModel, main: St
         if(panel.mode != 0) {
             val pos = if(ai) Modifier.align(align).width(side).height(fullH-top).offset(y=top).then(inset)
                 .padding(top=if(stack)10.dp else 0.dp) else Modifier.fillMaxSize().zIndex(3f)
-            Box(pos) { StudyRoom(panel,destination,insert) }
+            Box(pos) {
+                StudyRoom(panel, destination, insert, repo, onPracticeInNote = { req ->
+                    desk.secondary?.view?.flushInput()
+                    if (panel.mode == 1) panel.mode = 2
+                    desk.sideActive = false
+                    panel.practiceRequest = req
+                }) { book, target ->
+                    desk.secondary?.view?.flushInput()
+                    if (panel.mode == 1) panel.mode = 2
+                    if (book.id == main) {
+                        desk.sideActive = false
+                        jumpMain(target)
+                    } else {
+                        if (desk.id != book.id) select(book)
+                        desk.follow = false
+                        desk.pageId = target
+                        desk.sideActive = true
+                    }
+                }
+            }
         }
         // Keep the wide resize handles from stealing a lasso started near either seam.
         if (panel.capture == null) {
@@ -299,19 +331,17 @@ internal fun DeskAction(title: String, active: Boolean = false, click: () -> Uni
 
 @Composable
 private fun SecondPaper(panel: StudyPanel, note: Notebook, repo: NotebookViewModel, rain: RainRoom,
-                        destination: String, move: Modifier, resize: Modifier, close: () -> Unit,
+                        move: Modifier, resize: Modifier, close: () -> Unit,
                         laser: LaserState, fingerDrawing: Boolean, configure: (InkCanvasView, DeskPage) -> Unit,
-                        insert: (StudyInsert) -> Unit) {
+                        coach: InkCoachState?, onCoachOverflow: (List<Int>) -> Unit,
+                        onSideOverlayOrigin: (Offset) -> Unit) {
     val desk = panel.desk
-    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val index = note.pages.indexOfFirst { it.id == desk.pageId }.coerceAtLeast(0)
     val page = note.pages.getOrNull(index) ?: return
     var menu by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    val latestPage by rememberUpdatedState(destination)
     key(page.id) {
-        val editor = remember { DeskPage(note.id,page.id,repo) }
+        val editor = remember { DeskPage(note.id,page.id,repo) { desk.onSideMutated?.invoke() } }
         var view by remember { mutableStateOf<InkCanvasView?>(null) }
         val layer = page.layers.lastOrNull { it.visible && !it.locked }
         val pending = page.layers.any { it.id.startsWith("rain-") } && page.images.none { it.layerId.startsWith("rain-") }
@@ -328,35 +358,6 @@ private fun SecondPaper(panel: StudyPanel, note: Notebook, repo: NotebookViewMod
                 fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color=if(desk.sideActive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
             if(rain.hasTeacher) DeskAction(if(desk.follow)"跟随中" else "跟随",desk.follow) { desk.follow=!desk.follow }
-
-            DeskAction(if(busy)"处理中" else "摘到主本", true) {
-                val v = view ?: return@DeskAction
-                if(busy || pending) return@DeskAction
-                v.flushInput()
-                val source = editor.latest() ?: return@DeskAction
-                val origin = v.pagePoint(0f,0f)
-                val width = v.width
-                val height = v.height
-                val zoom = v.zoom
-                val shape = v.pageShape
-                busy=true
-                scope.launch {
-                    try {
-                        val item = withContext(Dispatchers.IO) {
-                            renderExcerpt(ctx.filesDir,destination,source,note.infiniteCanvas,shape,width,height,zoom,origin.x,origin.y)
-                        }
-                        if(latestPage == destination) {
-                            desk.sideActive=false
-                            insert(item)
-                        } else {
-                            File(item.path).delete()
-                            Toast.makeText(ctx,"主本已翻页，请重新摘录",Toast.LENGTH_SHORT).show()
-                        }
-                    } catch(e: CancellationException) { throw e }
-                    catch(_: Exception) { Toast.makeText(ctx,"摘录失败，请检查剩余空间",Toast.LENGTH_SHORT).show() }
-                    finally { busy=false }
-                }
-            }
             Box {
                 DeskAction("•••") { menu=true }
                 DropdownMenu(menu,{menu=false}) {
@@ -374,7 +375,15 @@ private fun SecondPaper(panel: StudyPanel, note: Notebook, repo: NotebookViewMod
             }
             if(desk.floating) Text("◢",resize.padding(10.dp))
         }
-        Box(Modifier.fillMaxSize().clipToBounds().laserPointer(laser,fingerDrawing,independent=true)) {
+        var sideOrigin by remember { mutableStateOf(Offset.Zero) }
+        var sideSize by remember { mutableStateOf(IntSize.Zero) }
+        Box(Modifier.fillMaxSize().clipToBounds().onGloballyPositioned {
+            sideOrigin = it.positionInWindow()
+            sideSize = it.size
+            if (coach != null && coach.activeSide && coach.activeNoteId == note.id && coach.activePageId == page.id) {
+                onSideOverlayOrigin(sideOrigin)
+            }
+        }.laserPointer(laser,fingerDrawing,independent=true)) {
             AndroidView(modifier=Modifier.fillMaxSize(), factory={ context ->
                 InkCanvasView(context) { strokes -> editor.applyPage { it.copy(strokes=strokes) } }.also { paper ->
                     editor.view=paper
@@ -395,6 +404,9 @@ private fun SecondPaper(panel: StudyPanel, note: Notebook, repo: NotebookViewMod
                 v.layers = page.layers
                 v.activeLayerId = layer?.id ?: ""
                 v.onPaperTarget = { desk.sideActive=true }
+                v.onViewportChanged = { coach?.bumpViewport() }
+                v.onStrokeStarted = { id, ts -> coach?.recordStrokeStarted(id, ts) }
+                v.coachPainter = if (coach != null && coach.activeSide && coach.activeNoteId == note.id && coach.activePageId == page.id) coach.painter else null
                 v.onObjectsChanged = { texts,images -> editor.applyPage { it.copy(texts=texts,images=images) } }
                 v.onObjectSelectionChanged = { id,_ -> editor.objectId=id }
                 v.onGroupChanged = { strokes,texts,images,blocks ->
@@ -412,6 +424,10 @@ private fun SecondPaper(panel: StudyPanel, note: Notebook, repo: NotebookViewMod
                 Box(contentAlignment=Alignment.Center) {
                     Text(if(!pending)"没有可写图层" else rain.status.ifEmpty { "本页未缓存，请在雨课堂中打开" },fontSize=13.sp)
                 }
+            }
+            if (coach != null && coach.activeSide && coach.activeNoteId == note.id && coach.activePageId == page.id) {
+                InkCoachOverlayLayer(coach, view, sideOrigin, sideSize, page = page, onOverflowChanged = onCoachOverflow)
+                InkCoachSelectionOverlay(coach, page, view, sideOrigin, scope)
             }
             if(desk.captureSide) QuestionCapture(panel,note.pages,page,view,emptyMap(),false)
         }

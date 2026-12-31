@@ -45,6 +45,8 @@ private const val SHAPE_MIN_DP = 48f
 /** A light touch in a stroke this short, and above this part of the pressure threshold, does not end it. */
 private const val LIGHT_MS = 120L
 private const val LIGHT_PART = .25f
+/** Nominal pressure used for initial zero-pressure contact frames from a waking or pressureless stylus. */
+private const val ZERO_PRESSURE_FALLBACK = .5f
 private const val SCRIBBLE_MIN_DP = 24f
 /** Shortest highlighter mark Straight highlighter straightens (a dab stays a dab). */
 private const val STRAIGHT_MIN_DP = 16f
@@ -88,15 +90,29 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
 
     internal var frontInk: FrontBufferedInkController? = null
         private set
-    /**
-     * A 1-pixel child that draws nothing. Invalidating it makes the window draw a frame without re-recording the page.
-     * Ink's wet layer re-sends the same buffer on each move, and some compositors (Galaxy Tab S6 Lite, One UI 5) only
-     * show its new content when the window also draws a frame; without one, the stroke appeared only on pen lift.
-     */
-    private val framePump = View(context).also {
+    // A valid Surface does not mean that its first buffer is on screen yet.
+    // Show the same opaque samples on a separate child until the first handoff.
+    // No page re-recording on MOVE and no duplicate model stroke.
+    private var warmingInk = false
+    private val framePump = object : View(context) {
+        override fun onDraw(canvas: Canvas) {
+            if (!warmingInk || activePoints.isEmpty()) return
+            canvas.save()
+            canvas.translate(drawnPan(panX), drawnPan(panY))
+            canvas.scale(zoomValue, zoomValue)
+            ink.drawLive(canvas, width, documentHeight, zoomValue)
+            canvas.restore()
+        }
+    }.also {
         it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        addView(it, LayoutParams(1, 1))
+        addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
+    private fun endWarmup() {
+        if (!warmingInk) return
+        warmingInk = false
+        framePump.invalidate()
+    }
+
     private var backendReported = false
     private val ink = JetpackInkEngine()
     private var segmentStartedAt = 0L
@@ -112,11 +128,17 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private fun contentChanged() { cachedPage = null; contentRevision++; postInvalidateOnAnimation() }
     private var activePoints = mutableListOf<InkPoint>()
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    /** True when a stylus gesture started with pressure == 0f (waking BT stylus or pressureless pen) and hasn't sent positive pressure yet. */
+    private var zeroPressureContact = false
+    /** Deferred key-focus anchor setup after a pen touch gesture finishes so ACTION_DOWN never triggers addView/requestFocus mid-stroke. */
+    private var pendingKeepPenKeys = false
     // Palm rejection (besides "Write with finger" off): a finger gesture that starts while the pen touches or was just near
     // (touching or hovering) is ignored as a whole, and finger ink drawn just before the pen lands is taken back.
     private val ownProximity = PenProximity()
     private val penProximity get() = penState?.proximity ?: ownProximity
     private var palmGesture = false
+    /** True when the current palm rejection must stay locked until every finger lifts (active hover or palm beside pen). */
+    private var palmLockedToLift = false
     /**
      * Set while the Scroll layout's list scrolls and pinches for the pages (a writing tool is picked): this view then
      * moves nothing vertically itself, shares what it knows of the pen, and lets the list take its finger gestures.
@@ -135,13 +157,14 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     override fun cancelFingerGesture() {
         if (fingersTaken) return
         fingersTaken = true
+        penState?.fingers?.remove(this)
         abortGesture()
     }
     /** Drops whatever the current gesture was doing, unsaved. */
     private fun abortGesture() {
         cancelLongPressPicker(); removeCallbacks(shapeHold); removeCallbacks(eraseHold)
         pinPending = false; removeCallbacks(addPinRunnable)
-        activePoints.clear(); ink.clearLive(); if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive(); shapeStart = null; shapeEnd = null; lasso.clear(); movingSelection = false
+        activePoints.clear(); lightSamples.clear(); zeroPressureContact = false; endWarmup(); ink.clearLive(); if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive(); shapeStart = null; shapeEnd = null; lasso.clear(); movingSelection = false
         connect.cancel()
         dragBaseline?.let { strokes = it }; dragBaseline = null; dragPlan = null
         dragTexts?.let { if (it !== textContent) { textContent = it; contentChanged() } }; dragTexts = null
@@ -153,8 +176,11 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         lastEraserPoint = null; eraseGesture = false; eraserCursor = null
         draggingObject = false; resizingImage = false; rotatingObject = false; objectHandle = -1; resizingSelection = false; rotatingSelection = false; stretchAxis = 0
         horizontalSwipeTracking = false; horizontalSwipeConsumed = false; endPageDrag(false)
-        fingerSwipeActive = false
-        activePointerId = MotionEvent.INVALID_POINTER_ID; multitouch = false; postInvalidateOnAnimation()
+        fingerSwipeActive = false; panningActive = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID; multitouch = false
+        if (pinchZoom != null) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
+        if (pendingKeepPenKeys) { pendingKeepPenKeys = false; keepPenKeys() }
+        postInvalidateOnAnimation()
     }
     /** The pen's part of [onTouchEvent] while the list handles scrolling. True: nothing else is to be done with [event]. */
     private fun shareGesture(state: DocumentPenState, event: MotionEvent, penTouching: Boolean): Boolean {
@@ -162,7 +188,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         val ending = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
         if (action == MotionEvent.ACTION_DOWN) { fingersTaken = false; penJoined = false; restartPointer = MotionEvent.INVALID_POINTER_ID }
         if (!penTouching) {
-            if (ending) state.fingers -= this else state.fingers += this
+            if (ending) state.fingers -= this else if (!fingersTaken) state.fingers += this
             return fingersTaken || penJoined
         }
         val actingPen = isStylus(event.getToolType(event.actionIndex))
@@ -251,7 +277,10 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         pathEffect = DashPathEffect(floatArrayOf(10f, 6f), 0f)
     }
     private var multitouch = false
-    private var previousMultiFocus = Offset.Zero
+    private var panningActive = false
+    private var panLastRaw = Offset.Zero
+    private var previousMultiRawFocus = Offset.Zero
+    private val visibleRect = RectF()
     private var dragBaseline: List<InkStroke>? = null
     /** The page's strokes in an R-tree for the eraser and connectors, so they do not walk every stroke on each move. */
     internal val strokeIndex = StrokeIndex()
@@ -379,14 +408,38 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private fun objectActions() = listOfNotNull(CanvasAction.Edit.takeIf { selectedObjectIsText }, CanvasAction.Copy, CanvasAction.Cut,
         CanvasAction.MirrorX, CanvasAction.MirrorY, CanvasAction.RotateLeft, CanvasAction.Rotate, CanvasAction.SearchWeb.takeIf { selectedObjectIsText }, CanvasAction.Arrange, CanvasAction.Delete)
     private val rotateGlyph by lazy { androidx.core.graphics.PathParser.createPathFromPathData(InkIcon.RotateRight.path) }
+    private val pinchSettleRunnable = Runnable {
+        if (pinchZoom != null && !multitouch && !panningActive) {
+            pinchZoom = null
+            postInvalidateOnAnimation()
+        }
+    }
+    private var lastReportedZoom = Float.NaN
+    private var lastReportedDocPanX = Float.NaN
+    private fun notifyZoom(force: Boolean = false) {
+        val zoomChanged = !lastReportedZoom.isFinite() || abs(zoomValue - lastReportedZoom) >= 0.02f
+        val docNeedsSync = documentZoom && (documentShiftY != 0f || !lastReportedDocPanX.isFinite() || abs(panX - lastReportedDocPanX) >= 0.5f)
+        if (force || zoomChanged || docNeedsSync || (pinchZoom == null && !panningActive && !multitouch)) {
+            lastReportedZoom = zoomValue
+            lastReportedDocPanX = panX
+            onZoomChanged(zoomValue)
+        }
+    }
     private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-            finishGesture(); resetFrontInk()
+            removeCallbacks(pinchSettleRunnable)
+            finishGesture(); settleFrontInkForViewport()
             // The page stays recorded at the zoom the pinch started at and is only scaled while the fingers move.
-            pinchZoom = zoomValue
+            if (pinchZoom == null) pinchZoom = zoomValue
             return true
         }
-        override fun onScaleEnd(detector: ScaleGestureDetector) { pinchZoom = null; invalidate() }
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            // Debounce HD re-recording so continuous zoom-in/out never thrashes RenderNodes or flashes.
+            removeCallbacks(pinchSettleRunnable)
+            postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS)
+            notifyZoom(force = true)
+            onViewportChanged?.invoke()
+        }
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             if (pageDragging || (!freePan && multiAxis == 1)) return true // a sideways two-finger page drag is not a pinch
             // Shared document zoom: the page list scales itself as one picture (Modifier.documentPinch).
@@ -398,15 +451,14 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             // independently from MotionEvent below, including when span stays constant.
             panX = detector.focusX - (detector.focusX - panX) * factor
             panY = detector.focusY - (detector.focusY - panY) * factor
-            constrainPan(); onZoomChanged(zoomValue); postInvalidateOnAnimation(); return true
+            constrainPan(notifyViewport = false); notifyZoom(); postInvalidateOnAnimation(); return true
         }
     })
 
     var strokes: List<InkStroke> = emptyList()
         set(value) {
             if (field == value) return
-            if (Build.VERSION.SDK_INT >= 29) {
-                if (frontInk?.hasActive == true) finishGesture()
+            if (Build.VERSION.SDK_INT >= 29 && !writing) {
                 frontInk?.reconcile(value)
             }
             val still = lifting && lift.strokesChanged(field, value)
@@ -470,7 +522,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private var blockContent: List<InkBlock> = emptyList()
     var blocks: List<InkBlock>
         get() = blockContent
-        set(value) { if (blockContent != value) { finishGesture(); resetFrontInk(); blockContent = value; contentChanged() } }
+        set(value) { if (blockContent != value) { if (!writing) finishGesture(); blockContent = value; contentChanged() } }
     var selectedBlockId: String? = null
         set(value) { if (field != value) { field = value; postInvalidateOnAnimation() } }
     var onBlocksChanged: (List<InkBlock>, List<InkStroke>, List<InkText>, List<InkImage>) -> Unit = { _, _, _, _ -> }
@@ -578,13 +630,13 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private var textContent: List<InkText> = emptyList()
     var texts: List<InkText>
         get() = textContent
-        set(value) { if (textContent != value) { finishGesture(); resetFrontInk(); textContent = value; contentChanged() } }
+        set(value) { if (textContent != value) { if (!writing) finishGesture(); textContent = value; contentChanged() } }
     private var imageContent: List<InkImage> = emptyList()
     var images: List<InkImage>
         get() = imageContent
         set(value) {
             if (imageContent == value) return
-            finishGesture(); resetFrontInk()
+            if (!writing) finishGesture()
             imageContent = value; contentChanged()
             val paths = value.map { it.path }.distinct()
             if (paths != imagePaths) { imagePaths = paths; imageBitmaps = emptyMap(); loadImages() }
@@ -644,14 +696,21 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private fun penPanTo(x: Float, y: Float) {
         val dx = x - penPanLast.x; val dy = y - penPanLast.y
         penPanLast = Offset(x, y)
+        if (dx == 0f && dy == 0f) return
+        panningActive = true
+        removeCallbacks(pinchSettleRunnable)
         panX += dx
         // In the scroll layout the page list moves, not the page inside its box.
         if (penState == null) panY += dy else onVerticalFingerScroll?.invoke(-dy)
-        constrainPan(); onZoomChanged(zoomValue); postInvalidateOnAnimation()
+        constrainPan(notifyViewport = false); notifyZoom(); postInvalidateOnAnimation()
     }
     private fun endPenPan() {
         if (!penPanning) return
         penPanning = false
+        panningActive = false
+        if (pinchZoom != null) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
+        notifyZoom(force = true); onViewportChanged?.invoke()
+        postInvalidateOnAnimation()
         if (penState != null) onVerticalFingerScrollEnd?.invoke()
     }
     /** Feeds the hovering pen to the touch path as a stroke, so it erases exactly as the touching eraser does (one undo step). */
@@ -684,11 +743,19 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private var multiAxis = 0 // 0 undecided, 1 horizontal, 2 vertical
     private var multiTravel = Offset.Zero
     private var pageDragStartRawX = 0f
-    private var previousMultiRawX = 0f
     private var multiStartZoom = 1f
     private var multiStartPan = Offset.Zero
-    /** Screen x of a pointer. The page view itself moves during a page drag, so local x can't measure the drag. */
-    private fun rawX(event: MotionEvent, index: Int) = event.getX(index) + (event.rawX - event.getX(0))
+    /** Screen coordinates of a pointer, invariant to view scroll/translation so panning never feeds back into delta. */
+    private fun rawX(event: MotionEvent, index: Int): Float = when {
+        index == 0 -> event.rawX
+        Build.VERSION.SDK_INT >= 29 -> event.getRawX(index)
+        else -> event.getX(index) + (event.rawX - event.getX(0))
+    }
+    private fun rawY(event: MotionEvent, index: Int): Float = when {
+        index == 0 -> event.rawY
+        Build.VERSION.SDK_INT >= 29 -> event.getRawY(index)
+        else -> event.getY(index) + (event.rawY - event.getY(0))
+    }
     private fun endPageDrag(release: Boolean) {
         if (pageDragging) { pageDragging = false; onPageDrag?.invoke(if (release) pageDragX else 0f, true) }
         pageDragX = 0f
@@ -696,7 +763,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private var fingerSwipeStartY = 0f
     private var fingerSwipeLastY = 0f
     private var fingerSwipeActive = false
-    private var horizontalSwipeStart = Offset.Zero
+    private var horizontalSwipeStartRaw = Offset.Zero
     private var horizontalSwipeTracking = false
     /**
      * Which ways a sideways finger swipe may turn the page, decided when the finger lands (issue #24): both while the whole
@@ -711,7 +778,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private val longPressPickerRunnable = Runnable {
         if (longPressPickerPending && longPressSelectEnabled && fingerDrawing && gestureMode == CanvasMode.Write) {
             longPressPickerPending = false
-            activePoints.clear(); ink.clearLive()
+            activePoints.clear(); endWarmup(); ink.clearLive()
             if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive()
             activePointerId = MotionEvent.INVALID_POINTER_ID
             horizontalSwipeTracking = false
@@ -747,6 +814,11 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         set(value) { if (field != value) { field = value; postInvalidateOnAnimation() } }
     var onSelectionChanged: (Set<String>) -> Unit = {}
     var onZoomChanged: (Float) -> Unit = {}
+    var onViewportChanged: (() -> Unit)? = null
+    /** Native same-frame Skydive temporary paper annotation painter drawn inside onDraw under the page matrix. */
+    var coachPainter: SkydiveCoachPainter? = null
+        set(value) { if (field !== value) { field = value; postInvalidateOnAnimation() } }
+    var onStrokeStarted: ((String, Long) -> Unit)? = null
     var infiniteCanvas: Boolean = false
     var onAddPin: (Offset) -> Unit = {}
     /** When positive, a page is `width * documentAspect` tall instead of filling the view, so a second, differently sized view maps ink uniformly. */
@@ -794,7 +866,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     // --- Zoom window: a draggable box on the page whose contents are written in a magnified panel (see docs/ruler-and-zoom-window.md). ---
     /** Page-normalised box; its height tracks [zoomWindowRatio] (box height / width) so it matches the panel's shape. */
     var zoomWindow: RectF? = null
-        set(value) { field = value; postInvalidateOnAnimation() }
+        set(value) { if (field == value) return; field = value; postInvalidateOnAnimation() }
     var zoomWindowRatio: Float = .5f
     var onZoomWindowChanged: (RectF) -> Unit = {}
     private var zoomWindowGesture = 0 // 0 none, 1 move, 2 resize
@@ -860,7 +932,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (pinPending && infiniteCanvas) {
             pinPending = false
             cancelLongPressPicker()
-            activePoints.clear(); ink.clearLive(); if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive()
+            activePoints.clear(); endWarmup(); ink.clearLive(); if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive()
             activePointerId = MotionEvent.INVALID_POINTER_ID
             onAddPin(position(pinStart.x, pinStart.y)); postInvalidateOnAnimation()
         }
@@ -1074,8 +1146,8 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     /** Pages stop at 25 %, or where a low, wide view shows the whole page; the infinite canvas zooms out far enough to see a whole large map (issue #11). */
     private val minZoom: Float get() = if (infiniteCanvas) MIN_INFINITE_ZOOM else minOf(.25f, baseZoom)
     private var pinchZoom: Float? = null
-    /** Where the page is drawn: on whole pixels while it is drawn from a texture (not zoomed in), so its ink stays sharp (issue #33). */
-    private fun drawnPan(pan: Float) = if (zoomValue <= 1.01f && pinchZoom == null) kotlin.math.round(pan) else pan
+    /** Where the page is drawn: on whole pixels at rest when drawn from a texture (not zoomed in) so ink stays crisp, and smooth sub-pixel during active pan/pinch. */
+    private fun drawnPan(pan: Float) = if (zoomValue <= 1.01f && pinchZoom == null && !panningActive) kotlin.math.round(pan) else pan
     val viewportCenterX: Float get() = if (width > 0) ((width / 2f - panX) / width / zoomValue).let { if (infiniteCanvas) it else it.coerceIn(0f, 1f) } else .5f
     val viewportCenterY: Float get() = if (documentHeight > 0) ((height / 2f - panY) / documentHeight / zoomValue).let { if (infiniteCanvas) it else it.coerceIn(0f, 1f) } else .5f
     /** The middle of the part of the page on the screen, in parts of the page: in the Scroll layout the view is as tall as the page, and its own middle can be off the screen. */
@@ -1125,8 +1197,8 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         panY = height / 2f - y.coerceIn(0f, 1f) * documentHeight * zoomValue
         constrainPan(); onZoomChanged(zoomValue); postInvalidateOnAnimation()
     }
-    private fun constrainPan(reflow: Boolean = false) {
-        if (infiniteCanvas) return
+    private fun constrainPan(reflow: Boolean = false, notifyViewport: Boolean = true) {
+        if (infiniteCanvas) { if (notifyViewport) onViewportChanged?.invoke(); return }
         // Compose supplies the shared offset before a newly visible sheet is measured.
         if (freePan && documentZoom && width == 0) return
         if (freePan && width > 0 && height > 0 && (documentZoom || manuallyPlaced || !reflow)) {
@@ -1137,12 +1209,14 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             } else {
                 panY = paperOffset(panY, height.toFloat(), documentHeight * zoomValue, dp(48f))
             }
+            if (notifyViewport) onViewportChanged?.invoke()
             return
         }
         if (documentZoom) {
             val pageW = width * zoomValue
             panX = if (pageW <= width) (width - pageW) / 2f else panX.coerceIn(width - pageW, 0f)
             documentShiftY += panY; panY = 0f
+            if (notifyViewport) onViewportChanged?.invoke()
             return
         }
         // Each axis: centred while the page fits, otherwise kept inside the page. In a split-screen window the page keeps
@@ -1150,6 +1224,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         val pageW = width * zoomValue; val pageH = documentHeight * zoomValue
         panX = if (pageW <= width) (width - pageW) / 2f else panX.coerceIn(width - pageW, 0f)
         panY = if (pageH <= height) (height - pageH) / 2f else panY.coerceIn(height - pageH, 0f)
+        if (notifyViewport) onViewportChanged?.invoke()
     }
     /** The page is taller than the view (split screen) and can be scrolled at its current zoom. */
     private val pageScrolls: Boolean get() = !infiniteCanvas && documentHeight * zoomValue > height + 1f
@@ -1205,14 +1280,21 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         return taken
     }
 
-    private fun resetFrontInk() { if (Build.VERSION.SDK_INT >= 29) frontInk?.reset() }
-    private fun canUseFrontInk() = Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated && frontInk != null &&
+    private fun resetFrontInk() {
+        if (Build.VERSION.SDK_INT >= 29 && !writing && frontInk?.hasActive != true) frontInk?.reset()
+    }
+    /** Settles delayed opaque wet ink without destroying the SurfaceView during zoom/pan/resize. */
+    private fun settleFrontInkForViewport() {
+        if (Build.VERSION.SDK_INT >= 29 && !writing && frontInk?.hasActive != true) frontInk?.settleForViewportChange()
+    }
+    private fun canUseFrontInk() = Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated && frontInk?.isReady == true &&
         !NaturalMediaRenderer.supports(activeBrush.name) && !ink.drawsLiveInPasses(activeBrush) &&
         mode == CanvasMode.Write && !activeBrush.eraser && editable(activeLayerId) &&
         layers.lastOrNull { it.visible }?.id == activeLayerId && texts.none { it.layerId == activeLayerId }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow(); loadImages()
+        keepPenKeys()
         // Not on Mali GPUs before Android 14: the layer's surface made libhwui abort (LowLatencyInk).
         if (Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated && LowLatencyInk.safe(context)) {
             frontInk = FrontBufferedInkController(this, ink, {
@@ -1225,7 +1307,10 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         }
     }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        if (oldw != 0 && oldh != 0 && (w != oldw || h != oldh)) { finishGesture(); resetFrontInk() }
+        if (oldw != 0 && oldh != 0 && (w != oldw || h != oldh)) {
+            finishGesture()
+            if (documentZoom && w == oldw) settleFrontInkForViewport() else resetFrontInk()
+        }
         super.onSizeChanged(w, h, oldw, oldh)
         updateBaseZoom()
     }
@@ -1242,6 +1327,9 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     override fun onDetachedFromWindow() {
         penState?.let { it.fingers -= this; if (it.contact === this) it.contact = null }
         removeCallbacks(addPinRunnable)
+        removeCallbacks(pinchSettleRunnable)
+        pinchZoom = null
+        panningActive = false
         penPanning = false; hoverErasing = false
         endPageDrag(false)
         cancelLongPressPicker()
@@ -1286,7 +1374,9 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated) {
             val commands = pageCommands ?: CompletedInkPageCache().also { pageCommands = it }
             // What the screen shows, in page pixels; not given during a pinch, which only scales the picture it started from.
-            val visible = if (pinchZoom != null) null else RectF(-panX / zoomValue, -panY / zoomValue, (width - panX) / zoomValue, (height - panY) / zoomValue)
+            val visible = if (pinchZoom != null) null else visibleRect.apply {
+                set(-panX / zoomValue, -panY / zoomValue, (width - panX) / zoomValue, (height - panY) / zoomValue)
+            }
             commands.draw(canvas, page, contentRevision, width, documentHeight, pinchZoom ?: zoomValue, imageBitmaps, context.filesDir, ink, activeLayerId, ::drawLive, infiniteCanvas, visible)
         } else {
             // Software/API 25–28 fallback preserves the same layer order and vector data.
@@ -1303,7 +1393,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 width, documentHeight, context.filesDir, allowImageDecode = false, ink = ink, viewportZoom = zoomValue, imageBitmaps = imageBitmaps, drawBackground = false, covers = false)
         }
         lift.draw(canvas, strokes, texts, layers, width, documentHeight, context.filesDir, ink, zoomValue)
-        NotebookRenderer.drawCovers(canvas, NotebookPage(blocks = blockContent, layers = layers), width.toFloat(), documentHeight.toFloat(), studying, revealedCovers, currentCover)
+        if (blockContent.isNotEmpty()) NotebookRenderer.drawCovers(canvas, NotebookPage(blocks = blockContent, layers = layers), width.toFloat(), documentHeight.toFloat(), studying, revealedCovers, currentCover)
         val coverFrom = coverStart; val coverTo = coverEnd
         if (mode == CanvasMode.Cover && coverFrom != null && coverTo != null) canvas.drawRect(
             minOf(coverFrom.x, coverTo.x) * width, minOf(coverFrom.y, coverTo.y) * documentHeight,
@@ -1315,6 +1405,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         }
         if (unwritten.isNotEmpty()) fadeUnwritten(canvas)
         spelling.draw(canvas, width, documentHeight, zoomValue)
+        coachPainter?.draw(canvas, width.toFloat(), documentHeight.toFloat(), zoomValue, this)
         selectionBounds()?.let { drawTransformBox(canvas, it) }
         blockContent.firstOrNull { it.id == selectedBlockId }?.let { block ->
             val bounds = blockBounds(block)
@@ -1459,7 +1550,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             }
         }
         if (penTouching) { penProximity.touched(event.eventTime); penButtonsChanged(event) }
-        if (penTouching && event.actionMasked == MotionEvent.ACTION_DOWN && !hoverStroke) { endHoverActions(event); keepPenKeys() }
+        if (penTouching && event.actionMasked == MotionEvent.ACTION_DOWN && !hoverStroke) { endHoverActions(event); pendingKeepPenKeys = true }
         if (penPanning && penTouching && !hoverStroke) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> penPanTo(event.rawX, event.rawY)
@@ -1467,11 +1558,49 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             }
             return true
         }
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) palmGesture = !penTouching && penProximity.near(event.eventTime)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val hovering = penProximity.hovering(event.eventTime)
+            // Block all finger input while pen is actively hovering; after clean pen-up, only guard
+            // single-finger writing against stray palm dots while letting navigation & two-finger pinch through immediately.
+            palmLockedToLift = !penTouching && hovering
+            palmGesture = !penTouching && (hovering || (fingerDrawing && penProximity.near(event.eventTime)))
+        }
+        val penDown = penTouching && (event.actionMasked == MotionEvent.ACTION_DOWN ||
+            event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylus(event.getToolType(event.actionIndex)))
+        if (penDown) {
+            // End a pinch/page drag on the very event the nib joins. Only lock remaining pointers
+            // as palms when non-stylus contacts are already on screen alongside the pen.
+            if (event.pointerCount > 1) { palmGesture = true; palmLockedToLift = true }
+            else { palmGesture = false; palmLockedToLift = false }
+            if (multitouch || pinchZoom != null || pageDragging || fingerSwipeActive) {
+                removeCallbacks(pinchSettleRunnable)
+                val cancel = MotionEvent.obtainNoHistory(event)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                try { scaler.onTouchEvent(cancel) } finally { cancel.recycle() }
+                pinchZoom = null
+                abortGesture()
+                if (penState == null) onVerticalFingerScrollEnd?.invoke()
+            }
+        }
+        // A finger landing beside a pen that is already touching stays locked as a palm until lift.
+        if (penTouching && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !isStylus(event.getToolType(event.actionIndex))) {
+            palmGesture = true; palmLockedToLift = true
+        }
+        // A second finger joining a fresh post-pen-up touch (when pen is neither touching nor hovering)
+        // is an intentional two-finger pinch/pan: release the soft post-contact ink guard immediately.
+        if (palmGesture && !palmLockedToLift && !penTouching && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
+            !penProximity.hovering(event.eventTime)) {
+            palmGesture = false
+        }
         penState?.let { if (shareGesture(it, event, penTouching)) return true }
-        if (palmGesture && !penTouching) {
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) palmGesture = false
+        if (palmGesture && !penTouching && event.actionMasked != MotionEvent.ACTION_CANCEL) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                palmGesture = false; palmLockedToLift = false
+            }
             return true
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            palmGesture = false; palmLockedToLift = false
         }
         if (studying && handleCoverTap(event)) return true
         if (spelling.touch(event) { if (selectedStrokeIds.isEmpty() && selectedObjectId == null && !(mode == CanvasMode.Write && isStylus(event.getToolType(0)))) position(event.x, event.y).let { spelling.at(it.x, it.y, width, documentHeight, zoomValue) } else null }) return true
@@ -1581,14 +1710,20 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         val firstToolType = event.getToolType(0)
         val firstPointerIsMouse = firstToolType == MotionEvent.TOOL_TYPE_MOUSE
         if (singleFingerVerticalSwipe && event.pointerCount == 1 && !isStylus(firstToolType) && !firstPointerIsMouse) {
+            val curRawY = rawY(event, 0)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    fingerSwipeStartY = event.y; fingerSwipeLastY = event.y; fingerSwipeActive = false
+                    fingerSwipeStartY = curRawY; fingerSwipeLastY = curRawY; fingerSwipeActive = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!fingerSwipeActive && kotlin.math.abs(event.y - fingerSwipeStartY) > dp(8f)) fingerSwipeActive = true
-                    if (fingerSwipeActive && penState == null) onVerticalFingerScroll?.invoke(fingerSwipeLastY - event.y)
-                    fingerSwipeLastY = event.y
+                    if (!fingerSwipeActive && kotlin.math.abs(curRawY - fingerSwipeStartY) > dp(8f)) {
+                        fingerSwipeActive = true
+                        fingerSwipeLastY = curRawY
+                    } else if (fingerSwipeActive && penState == null) {
+                        val dy = fingerSwipeLastY - curRawY
+                        if (dy != 0f) onVerticalFingerScroll?.invoke(dy)
+                        fingerSwipeLastY = curRawY
+                    }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (fingerSwipeActive && penState == null) onVerticalFingerScrollEnd?.invoke(); fingerSwipeActive = false }
             }
@@ -1605,25 +1740,28 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         }
         // Finger gestures navigate only. A palm landing beside an active pen must not move the page.
         val hasPen = (0 until event.pointerCount).any { isStylus(event.getToolType(it)) }
-        if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
-            isStylus(event.getToolType(event.actionIndex))) onPenDown?.invoke()
+        if (penDown) onPenDown?.invoke()
         if (!hasPen && pinchToZoomEnabled) scaler.onTouchEvent(event)
         if (!hasPen && event.pointerCount > 1) {
-            val focus = multiTouchFocus(event)
             if (!multitouch) {
                 // The two fingers of a pinch never land together. A finger that had barely moved, or had only just landed, when the
                 // second one joined was starting that pinch or a scroll: it leaves no dot and erases nothing.
                 if (fingerStroke && (barelyMoved() || event.eventTime - event.downTime <= PINCH_JOIN_MS)) abortGesture()
-                finishGesture(); multitouch = true; previousMultiFocus = focus; multiAxis = 0; multiTravel = Offset.Zero
-                previousMultiRawX = focus.x + (event.rawX - event.getX(0))
+                finishGesture(); multitouch = true; panningActive = true; removeCallbacks(pinchSettleRunnable)
+                previousMultiRawFocus = multiTouchRawFocus(event); multiAxis = 0; multiTravel = Offset.Zero
                 multiStartZoom = zoomValue; multiStartPan = Offset(panX, panY)
+            } else if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                // Re-anchor focus when a pointer joins so the centroid shift never causes a jump frame.
+                previousMultiRawFocus = multiTouchRawFocus(event)
+            } else if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
+                // Re-anchor focus to the remaining pointers before they lift.
+                previousMultiRawFocus = multiTouchRawFocus(event, skipIndex = event.actionIndex)
             } else if (event.actionMasked == MotionEvent.ACTION_MOVE && penState == null) {
-                val deltaX = focus.x - previousMultiFocus.x
-                val deltaY = focus.y - previousMultiFocus.y
-                previousMultiFocus = focus
-                val rawFocusX = focus.x + (event.rawX - event.getX(0))
-                val rawDeltaX = rawFocusX - previousMultiRawX; previousMultiRawX = rawFocusX
-                multiTravel += Offset(rawDeltaX, deltaY)
+                val rawFocus = multiTouchRawFocus(event)
+                val deltaX = rawFocus.x - previousMultiRawFocus.x
+                val deltaY = rawFocus.y - previousMultiRawFocus.y
+                previousMultiRawFocus = rawFocus
+                multiTravel += Offset(deltaX, deltaY)
                 if (multiAxis == 0 && hypot(multiTravel.x, multiTravel.y) > dp(10f))
                     multiAxis = if (kotlin.math.abs(multiTravel.x) > kotlin.math.abs(multiTravel.y) * 1.15f) 1 else 2
                 // In stacked-page/scroll mode, a two-finger vertical drag moves
@@ -1635,21 +1773,27 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                     if (!pageDragging) {
                         // Undo the small zoom the pinch detector applied before the drag direction was known.
                         pageDragging = true; pageDragX = multiTravel.x
-                        if (zoomValue != multiStartZoom) { zoomValue = multiStartZoom; panX = multiStartPan.x; panY = multiStartPan.y; constrainPan(); onZoomChanged(zoomValue); postInvalidateOnAnimation() }
-                    } else pageDragX += rawDeltaX
+                        if (zoomValue != multiStartZoom) { zoomValue = multiStartZoom; panX = multiStartPan.x; panY = multiStartPan.y; constrainPan(notifyViewport = false); notifyZoom(force = true); postInvalidateOnAnimation() }
+                    } else pageDragX += deltaX
                     onPageDrag?.invoke(pageDragX, false)
                 } else if (!infiniteCanvas && twoFingerVerticalScroll && kotlin.math.abs(deltaY) > kotlin.math.abs(deltaX) * 1.15f && kotlin.math.abs(deltaY) > scrollThreshold) {
                     onVerticalFingerScroll?.invoke(-deltaY)
-                } else {
+                } else if (deltaX != 0f || deltaY != 0f) {
                     panX += deltaX
                     panY += deltaY
-                    constrainPan(); onZoomChanged(zoomValue); postInvalidateOnAnimation()
+                    constrainPan(notifyViewport = false); notifyZoom(); postInvalidateOnAnimation()
                 }
             }
             return true
         }
         if (multitouch) {
-            if (event.actionMasked == MotionEvent.ACTION_UP) { multitouch = false; endPageDrag(true); if (penState == null) onVerticalFingerScrollEnd?.invoke() }
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                multitouch = false; panningActive = false; endPageDrag(true)
+                if (pinchZoom != null) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
+                notifyZoom(force = true); onViewportChanged?.invoke()
+                postInvalidateOnAnimation()
+                if (penState == null) onVerticalFingerScrollEnd?.invoke()
+            }
             return true
         }
         val restart = if (event.actionMasked == MotionEvent.ACTION_MOVE && restartPointer != MotionEvent.INVALID_POINTER_ID) event.findPointerIndex(restartPointer) else -1
@@ -1665,7 +1809,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 if (action == MotionEvent.ACTION_POINTER_DOWN && !stylus) return true
                 // A finger still writing when the pen touches is the hand resting on the screen: its ink is dropped, not kept.
                 if (stylus && fingerStroke && activePointerId != MotionEvent.INVALID_POINTER_ID) {
-                    activePoints.clear(); ink.clearLive(); if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive()
+                    activePoints.clear(); endWarmup(); ink.clearLive(); if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive()
                 }
                 finishGesture()
                 if (stylus) dropPalmStrokes(event.eventTime)
@@ -1743,14 +1887,18 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 if ((stylus || fingerDrawing) && !hoverStroke) requestUnbufferedDispatch(event)
                 activePointerId = event.getPointerId(index); activeBrush = brush
                 gestureMode = if (objectGrab) CanvasMode.Objects else if (selectionDrag) CanvasMode.MoveSelection else if (panByFinger) CanvasMode.Pan else mode
-                horizontalSwipeTracking = pageSwipeGesture && !stylus && !mouse
-                horizontalSwipeConsumed = false
-                horizontalSwipeStart = Offset(event.getX(index), event.getY(index))
-                pageDragStartRawX = rawX(event, index)
                 val pageWidth = width * zoomValue
                 val widerThanView = !documentZoom && pageWidth > width + 1f
                 swipeTurnsBack = !widerThanView || panX >= -1f
                 swipeTurnsForward = !widerThanView || panX <= width - pageWidth + 1f
+                // Only hold in horizontalSwipeTracking when at least one edge can actually turn the page;
+                // when zoomed in away from both edges, enter smooth CanvasMode.Pan immediately with zero deadzone.
+                horizontalSwipeTracking = pageSwipeGesture && !stylus && !mouse && (swipeTurnsBack || swipeTurnsForward || !panByFinger)
+                horizontalSwipeConsumed = false
+                val downRaw = Offset(rawX(event, index), rawY(event, index))
+                horizontalSwipeStartRaw = downRaw
+                panLastRaw = downRaw
+                pageDragStartRawX = downRaw.x
                 // A hardware eraser must erase even if a shape or lasso was selected.
                 val hold = if (stylus && gestureMode == CanvasMode.Write) penButtonTracker.holdAt(event, penButtons) else PenHoldAction.None
                 if (event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER || hold == PenHoldAction.Erase) {
@@ -1759,17 +1907,17 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 // Holding the pen's button for the lasso selects with this stroke, then the tool stays as it was.
                 if (hold == PenHoldAction.Lasso) gestureMode = CanvasMode.Lasso
                 // Holding it for Pan moves the page with the pen until it lifts.
-                if (hold == PenHoldAction.Pan) { penPanning = true; penPanLast = Offset(event.rawX, event.rawY); return true }
+                if (hold == PenHoldAction.Pan) { penPanning = true; panningActive = true; removeCallbacks(pinchSettleRunnable); penPanLast = Offset(event.rawX, event.rawY); return true }
                 if ((gestureMode == CanvasMode.Write && (activeBrush.eraser || connector != null)) || (gestureMode == CanvasMode.Shape && !selectionDrag)) { selectedStrokeIds = emptySet(); onSelectionChanged(emptySet()) }
                 engageRuler(event.getX(index), event.getY(index))
-                lastPosition = gesturePosition(event.getX(index), event.getY(index))
+                lastPosition = if (gestureMode == CanvasMode.Pan) downRaw else gesturePosition(event.getX(index), event.getY(index))
                 lastSampleTime = event.eventTime
                 // Decided once, where the stroke starts, so the live ink and the saved stroke agree.
                 if (gestureMode == CanvasMode.Write && !activeBrush.eraser) inkAt(lastPosition, activeBrush.color).let { if (it != activeBrush.color) activeBrush = activeBrush.copy(color = it) }
                 // Page navigation is allowed with finger drawing off, but must
                 // never start an ink segment (even for taps or vertical drags).
                 if (horizontalSwipeTracking) return true
-                if (gestureMode == CanvasMode.Pan) return true
+                if (gestureMode == CanvasMode.Pan) { panningActive = true; removeCallbacks(pinchSettleRunnable); return true }
                 if (!pinPending && longPressSelectEnabled && fingerDrawing && !stylus && !mouse && event.pointerCount == 1 && gestureMode == CanvasMode.Write && !activeBrush.eraser) {
                     longPressPickerPending = true
                     longPressPickerStart = Offset(event.getX(index), event.getY(index))
@@ -1781,6 +1929,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                     if (movingSelection) { dragBaseline = strokes; dragTexts = textContent; dragOrigin = lastPosition }
                     else if (gestureMode == CanvasMode.Lasso) { selectedStrokeIds = emptySet(); onSelectionChanged(emptySet()); lasso.clear() }
                 }
+                zeroPressureContact = stylus && event.getPressure(index) == 0f
                 sample(lastPosition, if (stylus) event.getPressure(index) else 1f, event.eventTime,
                     if (stylus) event.getAxisValue(MotionEvent.AXIS_TILT, index) else 0f)
             }
@@ -1792,37 +1941,77 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 val pointer = event.findPointerIndex(activePointerId)
                 if (pointer < 0) return true
                 if (horizontalSwipeTracking && !horizontalSwipeConsumed) {
-                    val dx = event.getX(pointer) - horizontalSwipeStart.x
-                    val dy = event.getY(pointer) - horizontalSwipeStart.y
+                    val curRawX = rawX(event, pointer)
+                    val curRawY = rawY(event, pointer)
+                    val dx = curRawX - horizontalSwipeStartRaw.x
+                    val dy = curRawY - horizontalSwipeStartRaw.y
+                    val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
                     val threshold = dp(56f)
-                    val sideways = kotlin.math.abs(dx) > ViewConfiguration.get(context).scaledTouchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.35f
-                    if (!pageDragging && sideways && !(if (dx > 0f) swipeTurnsBack else swipeTurnsForward)) {
-                        // Zoomed in with page left on that side: the swipe pans instead of turning the page.
+                    val sideways = kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.35f
+                    val canTurnHere = if (dx > 0f) swipeTurnsBack else swipeTurnsForward
+                    if (!pageDragging && sideways && !canTurnHere) {
+                        // Zoomed in with page left on that side: pan smoothly starting from the slop crossing (no teleport jump).
                         horizontalSwipeTracking = false; gestureMode = CanvasMode.Pan
-                        lastPosition = Offset(event.getX(pointer), event.getY(pointer)); return true
+                        panningActive = true; removeCallbacks(pinchSettleRunnable)
+                        val dist = hypot(dx, dy)
+                        val excess = if (dist > 0f) ((dist - slop) / dist).coerceAtLeast(0f) else 0f
+                        panX += dx * excess; if (penState == null) panY += dy * excess
+                        constrainPan(notifyViewport = false); notifyZoom()
+                        panLastRaw = Offset(curRawX, curRawY); lastPosition = panLastRaw
+                        postInvalidateOnAnimation(); return true
                     }
-                    if (onPageDrag != null && (pageDragging || (kotlin.math.abs(dx) > ViewConfiguration.get(context).scaledTouchSlop &&
-                            kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.35f))) {
-                        pageDragging = true
-                        pageDragX = rawX(event, pointer) - pageDragStartRawX; onPageDrag?.invoke(pageDragX, false); return true
+                    if (onPageDrag != null && (pageDragging || (sideways && canTurnHere))) {
+                        if (!pageDragging) {
+                            pageDragging = true
+                            val excessX = kotlin.math.sign(dx) * (kotlin.math.abs(dx) - slop).coerceAtLeast(0f)
+                            pageDragStartRawX = curRawX - excessX
+                        }
+                        pageDragX = curRawX - pageDragStartRawX; onPageDrag?.invoke(pageDragX, false); return true
                     }
-                    if (pageScrolls && !pageDragging && kotlin.math.abs(dy) > ViewConfiguration.get(context).scaledTouchSlop && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.35f) {
-                        // A vertical finger drag scrolls a page that is taller than the window instead of waiting for a page swipe.
+                    if (!pageDragging && hypot(dx, dy) > slop && (freePan || infiniteCanvas || zoomValue > 1.01f || pageScrolls) && !(sideways && canTurnHere)) {
+                        // Vertical or diagonal finger drag on a zoomed/scrollable page transitions smoothly into Pan with zero jump.
                         horizontalSwipeTracking = false; gestureMode = CanvasMode.Pan
-                        lastPosition = Offset(event.getX(pointer), event.getY(pointer)); return true
+                        panningActive = true; removeCallbacks(pinchSettleRunnable)
+                        val dist = hypot(dx, dy)
+                        val excess = if (dist > 0f) ((dist - slop) / dist).coerceAtLeast(0f) else 0f
+                        panX += dx * excess; if (penState == null) panY += dy * excess
+                        constrainPan(notifyViewport = false); notifyZoom()
+                        panLastRaw = Offset(curRawX, curRawY); lastPosition = panLastRaw
+                        postInvalidateOnAnimation(); return true
                     }
                     if (kotlin.math.abs(dx) >= threshold && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.35f) {
                         horizontalSwipeConsumed = true; horizontalSwipeTracking = false
-                        activePoints.clear(); ink.clearLive(); if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive()
+                        activePoints.clear(); endWarmup(); ink.clearLive(); if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive()
                         shapeStart = null; shapeEnd = null; activePointerId = MotionEvent.INVALID_POINTER_ID
                         onHorizontalFingerSwipe?.invoke(if (dx < 0f) 1 else -1)
                         postInvalidateOnAnimation(); return true
                     }
                     return true
                 }
+                if (gestureMode == CanvasMode.Pan) {
+                    // Direct VSync-aligned screen-space pan: skips historical replay and Compose recompositions for zero-jitter motion.
+                    val curRawX = rawX(event, pointer)
+                    val curRawY = rawY(event, pointer)
+                    val dx = curRawX - panLastRaw.x
+                    val dy = curRawY - panLastRaw.y
+                    panLastRaw = Offset(curRawX, curRawY)
+                    lastPosition = panLastRaw
+                    if (dx != 0f || dy != 0f) {
+                        panningActive = true
+                        panX += dx
+                        if (penState == null) panY += dy
+                        constrainPan(notifyViewport = false)
+                        notifyZoom()
+                        postInvalidateOnAnimation()
+                    }
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
                 // A selection that moves is placed from where the drag began: of the points a frame brings only the last one shows, and
                 // following every one (with the arrows joined to it) fell behind the pen. A light touch still counts: it starts the drag anew.
-                fun firm(history: Int) = !isStylus(event.getToolType(pointer)) || (if (history < event.historySize) event.getHistoricalPressure(pointer, history) else event.getPressure(pointer)) > threshold
+                fun firm(history: Int) = !isStylus(event.getToolType(pointer)) || isFirmStylusContact(
+                    if (history < event.historySize) event.getHistoricalPressure(pointer, history) else event.getPressure(pointer),
+                    threshold, isDown = false, zeroPressureGesture = zeroPressureContact)
                 for (history in 0 until event.historySize) if (!(movingSelection && firm(history) && firm(history + 1))) sample(
                     gesturePosition(event.getHistoricalX(pointer, history), event.getHistoricalY(pointer, history)),
                     if (isStylus(event.getToolType(pointer))) event.getHistoricalPressure(pointer, history) else 1f,
@@ -1834,8 +2023,14 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(index) == activePointerId) {
                 cancelLongPressPicker()
+                val wasPan = gestureMode == CanvasMode.Pan || panningActive
+                panningActive = false
                 // ACTION_UP coordinates may jump while the pen leaves proximity; never append them.
                 finishGesture()
+                if (wasPan) {
+                    if (pinchZoom != null) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
+                    notifyZoom(force = true); onViewportChanged?.invoke()
+                }
                 horizontalSwipeTracking = false; horizontalSwipeConsumed = false; endPageDrag(true)
                 if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
             }
@@ -1851,7 +2046,8 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
         if (event.pointerCount > 0 && isStylus(event.getToolType(0))) {
-            penProximity.hovered(event.eventTime) // the hand is about to rest on the screen
+            if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) penProximity.hoverExited(event.eventTime)
+            else penProximity.hovered(event.eventTime) // the hand is about to rest on the screen
             if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
                 onPaperTarget?.invoke()
                 keepPenKeys()
@@ -1874,11 +2070,15 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         return super.onHoverEvent(event)
     }
     private fun isStylus(type: Int) = type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER
-    private fun multiTouchFocus(event: MotionEvent): Offset {
+    private fun multiTouchRawFocus(event: MotionEvent, skipIndex: Int = -1): Offset {
         var x = 0f
         var y = 0f
-        for (index in 0 until event.pointerCount) { x += event.getX(index); y += event.getY(index) }
-        return Offset(x / event.pointerCount, y / event.pointerCount)
+        var count = 0
+        for (index in 0 until event.pointerCount) {
+            if (index == skipIndex) continue
+            x += rawX(event, index); y += rawY(event, index); count++
+        }
+        return if (count > 0) Offset(x / count, y / count) else Offset.Zero
     }
 
     private class LightSample(val point: Offset, val raw: Float, val time: Long, val tilt: Float)
@@ -1894,12 +2094,12 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (activePoints.isEmpty() || gestureMode != CanvasMode.Write || activeBrush.eraser) { lightSamples.clear(); return false }
         val onPage = point.x.isFinite() && point.y.isFinite() && (infiniteCanvas || (point.x in 0f..1f && point.y in 0f..1f))
         val soon = lightSamples.isEmpty() || eventTime - lightSamples.first().time <= LIGHT_MS
-        if (onPage && soon && raw > threshold) {
+        if (onPage && soon && (if (threshold <= 0f) raw >= 0f else raw > threshold)) {
             val waiting = lightSamples.toList(); lightSamples.clear()
             waiting.forEach { sample(it.point, it.raw, it.time, it.tilt, light = true) }
             return false
         }
-        if (onPage && soon && raw > threshold * LIGHT_PART) { lightSamples += LightSample(point, raw, eventTime, rawTilt); return true }
+        if (onPage && soon && threshold > 0f && raw > threshold * LIGHT_PART) { lightSamples += LightSample(point, raw, eventTime, rawTilt); return true }
         // Too long or too light: that was the end of the stroke, and a firm sample begins the next one.
         if (lightSamples.isNotEmpty()) { lightSamples.clear(); commitSegment() }
         return false
@@ -1910,14 +2110,17 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (gestureMode == CanvasMode.Pan) {
             panX += point.x - lastPosition.x
             if (penState == null) panY += point.y - lastPosition.y
-            constrainPan()
-            onZoomChanged(zoomValue)
+            constrainPan(notifyViewport = false)
+            notifyZoom()
             lastPosition = point
             return
         }
-        if (!light && holdLight(point, raw, eventTime, rawTilt)) return
+        if (zeroPressureContact && raw > 0f) zeroPressureContact = false
+        val effectiveRaw = if (zeroPressureContact && raw == 0f) ZERO_PRESSURE_FALLBACK else raw
+        val acceptedContact = isFirmStylusContact(raw, threshold, isDown = false, zeroPressureGesture = zeroPressureContact)
+        if (!light && holdLight(point, effectiveRaw, eventTime, rawTilt)) return
         val drawingContact = gestureMode == CanvasMode.Write || gestureMode == CanvasMode.Shape
-        if (!drawingContact && (raw <= threshold || !raw.isFinite())) {
+        if (!drawingContact && !acceptedContact) {
             // The pressure filter covers every pen action. A hovering or too-light pen must not move,
             // resize, rotate or select anything; wait for a firmer press without ending the gesture.
             if (movingSelection && dragBaseline != null && !resizingSelection && !rotatingSelection && stretchAxis == 0 && point.x.isFinite() && point.y.isFinite()) {
@@ -1926,7 +2129,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             if (point.x.isFinite() && point.y.isFinite()) lastPosition = point
             return
         }
-        if ((drawingContact && !light && (raw <= threshold || !raw.isFinite())) || !point.x.isFinite() || !point.y.isFinite() ||
+        if ((drawingContact && !light && !acceptedContact) || !point.x.isFinite() || !point.y.isFinite() ||
             (!infiniteCanvas && !movingSelection && (point.x !in 0f..1f || point.y !in 0f..1f))) {
             // A faulty stylus can keep emitting MOVE after lift. Finish this drag once
             // and wait for a new contact instead of turning the remaining MOVE into a lasso.
@@ -1935,7 +2138,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             lastEraserPoint = null; eraserCursor = null; resizingSelection = false; rotatingSelection = false; stretchAxis = 0
             return
         }
-        var filteredPressure = penPressure(raw, threshold, if (pressureCurveEnabled) pressureCurve else null)
+        var filteredPressure = penPressure(effectiveRaw, threshold, if (pressureCurveEnabled) pressureCurve else null)
         val elapsed = (eventTime - lastSampleTime).coerceAtLeast(1L).toFloat()
         val distance = hypot((point.x - lastPosition.x) * width, (point.y - lastPosition.y) * width)
         val speed = (distance / elapsed / 1.5f).coerceIn(0f, 1f) // normalize around 1500 px/s
@@ -1966,7 +2169,15 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                     if (holdErases) watchEraseHold(point)
                     if (holdForShapes) watchHold(point)
                     if (Build.VERSION.SDK_INT >= 29 && (frontInk?.hasActive == true || (activePoints.size == 1 && canUseFrontInk()))) {
-                        frontInk?.append(accepted, activeBrush, width, documentHeight, zoomValue, drawnPan(panX), drawnPan(panY))
+                        val front = frontInk
+                        val routed = front?.append(accepted, activeBrush, width, documentHeight, zoomValue, drawnPan(panX), drawnPan(panY)) == true
+                        if (activePoints.size == 1 && routed && !front.hasHandedOff && Color.alpha(activeBrush.color) == 255) {
+                            warmingInk = true
+                            framePump.invalidate()
+                        }
+                        if (!routed || warmingInk) {
+                            ink.append(accepted, activeBrush, width.toFloat(), documentHeight.toFloat())
+                        }
                     } else ink.append(accepted, activeBrush, width.toFloat(), documentHeight.toFloat())
                 }
             }
@@ -2163,8 +2374,9 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             width = newW / width, height = newH / documentHeight) else it }
     }
     private fun selectedObjectBounds(): RectF? {
-        return if (selectedObjectIsText) texts.firstOrNull { it.id == selectedObjectId && layers.any { l -> l.id == it.layerId && l.visible } }?.let(::textBounds)
-        else images.firstOrNull { it.id == selectedObjectId && layers.any { l -> l.id == it.layerId && l.visible } }?.let(::imageBounds)
+        val id = selectedObjectId ?: return null
+        return if (selectedObjectIsText) texts.firstOrNull { it.id == id && layers.any { l -> l.id == it.layerId && l.visible } }?.let(::textBounds)
+        else images.firstOrNull { it.id == id && layers.any { l -> l.id == it.layerId && l.visible } }?.let(::imageBounds)
     }
     private fun beginObjectDrag(point: Offset) {
         val x = point.x * width; val y = point.y * documentHeight
@@ -2365,6 +2577,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         val points = List(outline.size / 2) { InkPoint(outline[it * 2] / width, outline[it * 2 + 1] / documentHeight, SolidPen.EDGE) }
         val shape = if (activeBrush.name == "Highlighter") highlighterLine(outline, pressures.average().toFloat())
             else if (arrow != null) heldArrow(arrow) else makeStroke(points).copy(engine = "shape-v1", brush = "Fineliner")
+        onStrokeStarted?.invoke(shape.id, segmentStartedAt.takeIf { it > 0L } ?: android.os.SystemClock.uptimeMillis())
         strokes = strokes + shape; onStrokesChanged(strokes)
         if (fingerStroke) rememberFingerStroke(shape)
         // The gesture is over: further movement before the pen lifts draws nothing.
@@ -2395,7 +2608,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         return makeStroke(points)
     }
     private fun discardLiveStroke() {
-        activePoints.clear(); ink.clearLive()
+        activePoints.clear(); endWarmup(); ink.clearLive()
         if (Build.VERSION.SDK_INT >= 29) frontInk?.cancelActive()
     }
     /** Erases the ink a scribble crosses out; false when [stroke] is not a scribble over anything, so it is ink. */
@@ -2426,17 +2639,23 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     }
     private fun commitSegment() {
         if (activePoints.isNotEmpty()) {
+            val started = segmentStartedAt.takeIf { it > 0L } ?: android.os.SystemClock.uptimeMillis()
             val committed = makeStroke(activePoints.toList())
             if (scribbleOut(committed)) return
             straightHighlight(committed)?.let { straight ->
                 discardLiveStroke()
+                onStrokeStarted?.invoke(straight.id, started)
                 strokes = strokes + straight; onStrokesChanged(strokes)
                 if (fingerStroke) rememberFingerStroke(straight)
                 return
             }
-            if (Build.VERSION.SDK_INT >= 29 && frontInk?.hasActive == true) frontInk?.finish(committed)
-            else ink.finish(committed)
+            if (Build.VERSION.SDK_INT >= 29 && frontInk?.hasActive == true) {
+                frontInk?.finish(committed)
+                if (warmingInk) ink.finish(committed)
+            } else ink.finish(committed)
+            endWarmup()
             activePoints.clear()
+            onStrokeStarted?.invoke(committed.id, started)
             strokes = strokes + committed; onStrokesChanged(strokes)
             if (fingerStroke) rememberFingerStroke(committed)
         }
@@ -2465,9 +2684,12 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private val connectMode get() = mode == CanvasMode.Lasso || mode == CanvasMode.MoveSelection || mode == CanvasMode.Shape || (mode == CanvasMode.Write && !brush.eraser)
     private fun finishGesture() {
         connect.cancel(); removeCallbacks(shapeHold); removeCallbacks(eraseHold)
+        lightSamples.clear(); zeroPressureContact = false; panningActive = false
         commitSegment(); commitShape(); finishLasso(); publishDrag(); publishObjects(); movingSelection = false
         activePointerId = MotionEvent.INVALID_POINTER_ID; lastEraserPoint = null; eraserCursor = null
-        publishEdits(); resizingSelection = false; rotatingSelection = false; stretchAxis = 0; rulerSnapSide = 0; postInvalidateOnAnimation()
+        publishEdits(); resizingSelection = false; rotatingSelection = false; stretchAxis = 0; rulerSnapSide = 0
+        if (pendingKeepPenKeys) { pendingKeepPenKeys = false; keepPenKeys() }
+        postInvalidateOnAnimation()
     }
     private fun publishDrag() { snapGuidesX = emptyList(); snapGuidesY = emptyList(); dragPlan = null
         val words = dragTexts; dragTexts = null
@@ -2701,3 +2923,4 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
 /** The desk around a page follows the theme ([FolioColors.Desk]); read at draw time. */
 internal val PAGE_DESK_COLOR: Int get() = FolioColors.Desk.toArgb()
 internal const val MIN_INFINITE_ZOOM = .01f
+private const val PINCH_SETTLE_MS = 180L

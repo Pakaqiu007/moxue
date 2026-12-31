@@ -58,6 +58,7 @@ internal fun penAwayActionLabel(action: PenAwayAction): String = stringResource(
     PenAwayAction.Lasso -> R.string.pen_action_lasso
     PenAwayAction.PenPicker -> R.string.pen_action_pen_picker
     PenAwayAction.Question -> R.string.pen_action_question
+    PenAwayAction.CoachHint -> R.string.pen_action_coach_hint
 })
 
 /**

@@ -45,7 +45,7 @@ internal enum class PenAwayAction(val key: String, val click: PenClickAction? = 
     None("none"), NextPage("next-page"), PreviousPage("previous-page"),
     Undo("undo", PenClickAction.Undo), Redo("redo", PenClickAction.Redo), SwitchEraser("switch-eraser", PenClickAction.SwitchEraser),
     PreviousTool("previous-tool", PenClickAction.PreviousTool), Lasso("lasso", PenClickAction.Lasso), PenPicker("pen-picker", PenClickAction.PenPicker),
-    Question("question");
+    Question("question"), CoachHint("coach-hint");
 
     companion object { fun of(key: String?, default: PenAwayAction) = entries.firstOrNull { it.key == key } ?: default }
 }
@@ -126,23 +126,58 @@ internal data class PenButtonSettings(
 }
 
 /**
+ * Current pen button policy mirrored from [PenSettings], used by key handlers that do not receive
+ * [PenButtonSettings] directly from the activity.
+ */
+internal object PenButtonPolicy {
+    @Volatile var holdPrimary: Boolean = PenButtonSettings().hold != PenHoldAction.None
+    @Volatile var holdSecondary: Boolean = PenButtonSettings().secondaryHold != PenHoldAction.None
+    @Volatile var optimisticPrimary: Boolean = isOptimisticAction(PenButtonSettings().awayPrimary)
+
+    fun sync(settings: PenButtonSettings) {
+        holdPrimary = settings.hold != PenHoldAction.None
+        holdSecondary = settings.secondaryHold != PenHoldAction.None
+        optimisticPrimary = isOptimisticAction(settings.awayPrimary)
+    }
+
+    fun holdEnabled(key: PenKey): Boolean = when (key) {
+        PenKey.Primary -> holdPrimary
+        PenKey.Secondary -> holdSecondary
+        else -> false
+    }
+
+    /** Self-inverse primary tool toggle safe for 0ms optimistic single-click + rollback on 2nd tap. */
+    internal fun isOptimisticAction(action: PenAwayAction): Boolean = action == PenAwayAction.SwitchEraser
+}
+
+/**
  * Tells a click from a hold, for one view. Feed it every pen event (touch and hover): a button pressed and let go within
  * [PenButtonSettings.CLICK_MS] without the pen touching the page meanwhile is a click; a button held when the pen touches
- * down is a hold for that stroke ([holdAt]).
+ * down is a hold for that stroke ([holdAt]). When hold is [PenHoldAction.None], clicks fire immediately on press.
  */
 internal class PenButtonTracker {
     private var buttons = 0
     private var pressedAt = 0L
     private var held = false
 
-    /** The click to run for [event], if it ends one. */
-    fun update(event: MotionEvent, settings: PenButtonSettings): PenClickAction? {
-        val now = stylusButtons(event)
+    /** The click to run for [event], if it starts (when hold is None) or ends one. */
+    fun update(event: MotionEvent, settings: PenButtonSettings): PenClickAction? =
+        updateButtons(stylusButtons(event), event.eventTime, settings)
+
+    internal fun updateButtons(now: Int, eventTime: Long, settings: PenButtonSettings): PenClickAction? {
         val pressed = now and buttons.inv()
         val released = buttons and now.inv()
         var click: PenClickAction? = null
-        if (pressed != 0 && buttons == 0) { pressedAt = event.eventTime; held = false }
-        if (released != 0 && now == 0 && !held && event.eventTime - pressedAt < PenButtonSettings.CLICK_MS) {
+        if (pressed != 0 && buttons == 0) {
+            pressedAt = eventTime
+            held = false
+            if (settings.holdFor(pressed) == PenHoldAction.None) {
+                click = (if (pressed and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) settings.primaryClick else settings.secondaryClick)
+                    .takeIf { it != PenClickAction.None }
+                if (click != null) held = true
+            }
+        }
+        if (released != 0 && now == 0 && !held && eventTime - pressedAt < PenButtonSettings.CLICK_MS) {
             click = (if (released and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) settings.primaryClick else settings.secondaryClick)
                 .takeIf { it != PenClickAction.None }
         }
@@ -304,16 +339,22 @@ internal fun isPenKeyPress(event: KeyEvent) = event.downTime == penKeyPress
 private const val PEN_KEY_FOCUS = "folio-pen-key-focus"
 
 /**
- * Call when a pen comes over or onto a page. Android swallows the press of a page key that takes a window out of touch
- * mode (every press after writing) unless a view already has focus, and a swallowed press cannot be held. So a 1 px view
- * takes focus; it is outside Compose, so no list scrolls to show it.
+ * Call when a pen view attaches, hovers, or finishes a gesture. Android swallows the press of a page key that takes a
+ * window out of touch mode (every press after writing) unless a view already has focus, and a swallowed press cannot be
+ * held. So a 1 px view takes focus; it is outside Compose, so no list scrolls to show it. Never mutates the hierarchy
+ * while an [InkCanvasView] is actively writing a stroke.
  */
 internal fun View.keepPenKeys() {
     // Pens that send no keys (every ordinary pen) never get this: the page is left exactly as it is.
     if (!penSendsKeys()) return
+    if (!isAttachedToWindow) return
     val content = rootView.findViewById<ViewGroup>(android.R.id.content) ?: return
-    // Posted: this is called while the view tree is dispatching the pen's event.
+    val existing = content.findViewWithTag<View>(PEN_KEY_FOCUS)
+    if (existing != null && existing.isFocused) return
+    // Posted: this may be called while the view tree is dispatching an event.
     content.post {
+        if (!isAttachedToWindow) return@post
+        if (this is InkCanvasView && writing) return@post
         // A text field being edited keeps its focus: the pen passing over the page must not close the keyboard.
         if (rootView.findFocus()?.let { it.tag != PEN_KEY_FOCUS && it.onCheckIsTextEditor() } == true) return@post
         val target = content.findViewWithTag<View>(PEN_KEY_FOCUS) ?: View(content.context).also {
@@ -323,17 +364,52 @@ internal fun View.keepPenKeys() {
             if (android.os.Build.VERSION.SDK_INT >= 26) it.defaultFocusHighlightEnabled = false
             content.addView(it, ViewGroup.LayoutParams(1, 1))
         }
-        if (!target.isFocused) target.doOnLayout { if (rootView.findFocus()?.onCheckIsTextEditor() != true) it.requestFocus() }
+        if (!target.isFocused) {
+            if (target.isLaidOut) {
+                if (rootView.findFocus()?.onCheckIsTextEditor() != true) target.requestFocus()
+            } else {
+                target.doOnLayout { if (rootView.findFocus()?.onCheckIsTextEditor() != true) it.requestFocus() }
+            }
+        }
+    }
+}
+
+/** Pure decision helper for [handlePenAwayKey], extracted for JVM unit tests. */
+internal fun penKeyShouldFire(
+    action: Int,
+    repeatCount: Int,
+    canceled: Boolean,
+    vendorKey: Boolean,
+    holdable: Boolean,
+    downTime: Long,
+    eventTime: Long,
+    lastPressDownTime: Long,
+    strokePressDownTime: Long,
+): Boolean {
+    val released = action == KeyEvent.ACTION_UP && !canceled
+    return when {
+        vendorKey -> action == KeyEvent.ACTION_UP
+        holdable -> released && downTime != strokePressDownTime && eventTime - downTime < PenButtonSettings.CLICK_MS
+        action == KeyEvent.ACTION_DOWN -> repeatCount == 0
+        else -> released && downTime != lastPressDownTime
     }
 }
 
 /**
  * For an activity's dispatchKeyEvent: sends pen buttons and page keys to [handler] (once per press) and reports them as used.
- * A pen button can be held to erase, so it acts on release, and only after a short press that no stroke used.
+ * A pen button with hold configured can be held to erase/lasso/pan, so it acts on release after a short press that no stroke
+ * used; when hold is [PenHoldAction.None] on that key, it fires immediately on [KeyEvent.ACTION_DOWN] with 0ms wait.
  * Page Up and Page Down are navigation keys: when one makes Android leave touch mode (right after a tap), its key-down is
  * swallowed and only the key-up arrives, so a key-up without its key-down acts too.
  */
-internal fun handlePenAwayKey(event: KeyEvent, handler: ((PenKey) -> Boolean)?): Boolean {
+internal fun handlePenAwayKey(event: KeyEvent, handler: ((PenKey) -> Boolean)?): Boolean =
+    handlePenAwayKey(event, PenButtonPolicy::holdEnabled, handler)
+
+internal fun handlePenAwayKey(
+    event: KeyEvent,
+    holdEnabled: (PenKey) -> Boolean,
+    handler: ((PenKey) -> Boolean)?,
+): Boolean {
     val key = penKey(event) ?: return false
     if (event.action == KeyEvent.ACTION_UP && event.keyCode == heldPenKey) releasePenKeys()
     if (handler == null) return false
@@ -344,20 +420,26 @@ internal fun handlePenAwayKey(event: KeyEvent, handler: ((PenKey) -> Boolean)?):
         }
         return true
     }
-    val holdable = (key == PenKey.Primary || key == PenKey.Secondary) && !event.isVendorPenKey() && isHoldablePenKey(event)
-    val released = event.action == KeyEvent.ACTION_UP && !event.isCanceled
+    val penHoldable = (key == PenKey.Primary || key == PenKey.Secondary) && !event.isVendorPenKey() && isHoldablePenKey(event)
+    val holdable = penHoldable && holdEnabled(key)
     if (event.action == KeyEvent.ACTION_DOWN) {
         penKeyPress = event.downTime
-        if (holdable) { heldPenKey = event.keyCode; heldPenKeyAt = penKeyClock(); penKeySeen = true }
+        if (penHoldable) penKeySeen = true
+        if (holdable) { heldPenKey = event.keyCode; heldPenKeyAt = penKeyClock() }
     }
-    val fires = when {
-        event.isVendorPenKey() -> event.action == KeyEvent.ACTION_UP
-        holdable -> released && event.downTime != strokePenKeyPress && event.eventTime - event.downTime < PenButtonSettings.CLICK_MS
-        event.action == KeyEvent.ACTION_DOWN -> event.repeatCount == 0
-        else -> released && event.downTime != penKeyPress
-    }
+    val fires = penKeyShouldFire(
+        action = event.action,
+        repeatCount = event.repeatCount,
+        canceled = event.isCanceled,
+        vendorKey = event.isVendorPenKey(),
+        holdable = holdable,
+        downTime = event.downTime,
+        eventTime = event.eventTime,
+        lastPressDownTime = penKeyPress,
+        strokePressDownTime = strokePenKeyPress,
+    )
     if (event.keyCode == KeyEvent.KEYCODE_F21 && handler is PenShortcut && handler.doubleEnabled) {
-        handler.f21(event, fires)
+        handler.f21(event, fires, fireOnDown = !holdable)
     } else if (fires) handler(key)
     return true
 }

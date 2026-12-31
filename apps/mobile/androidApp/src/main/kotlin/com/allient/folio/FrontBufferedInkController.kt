@@ -34,9 +34,29 @@ internal class FrontBufferedInkController(
     private val batch = MutableStrokeInputBatch()
     private val transform = Matrix()
     private val pending = linkedMapOf<InProgressStrokeId, InkStroke>()
+    private val delayedOpaqueFinish = linkedMapOf<InProgressStrokeId, Runnable>()
     private var attached = false
+    private var eagerInitDone = false
+    private var pendingResetAfterActive = false
+    var hasHandedOff = false
+        private set
     val hasActive: Boolean get() = active != null
     val hasPending: Boolean get() = pending.isNotEmpty()
+
+    /**
+     * Whether the authoring view has finished eager initialization, is laid out, and any backing
+     * [SurfaceView] has a valid surface. Until ready, [InkCanvasView] keeps the immediate Canvas
+     * live-ink fallback active so the very first stroke on a page always renders reliably.
+     */
+    val isReady: Boolean
+        get() {
+            val view = authoring ?: return false
+            val container = frame ?: return false
+            if (!attached || !eagerInitDone || !view.isAttachedToWindow || !view.isLaidOut || view.width <= 0 || view.height <= 0) return false
+            if (!container.isAttachedToWindow || container.width <= 0 || container.height <= 0) return false
+            val surface = findSurfaceView(view)
+            return surface == null || (surface.isAttachedToWindow && surface.width > 0 && surface.height > 0 && surface.holder?.surface?.isValid == true)
+        }
     /** Strokes the page must not draw yet: see-through ink would look darker while the wet layer still shows it too. */
     fun isPending(modelId: String) = pending.values.any { it.id == modelId && !overlaps(it) }
 
@@ -46,6 +66,7 @@ internal class FrontBufferedInkController(
         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
             val view = authoring ?: return
             if (!attached) return
+            hasHandedOff = true
             var reveal = false
             for ((id, stroke) in strokes) pending.remove(id)?.let { source ->
                 if (!overlaps(source)) { engine.cacheCompleted(source, stroke); reveal = true }
@@ -64,6 +85,7 @@ internal class FrontBufferedInkController(
     }
 
     private fun createAuthoring() {
+        hasHandedOff = false
         val view = InProgressStrokesView(host.context).apply {
             isClickable = false
             addFinishedStrokesListener(finished)
@@ -77,10 +99,17 @@ internal class FrontBufferedInkController(
             it.addView(view, match)
             host.addView(it, FrameLayout.LayoutParams(match))
         }
-        view.post { if (attached && authoring === view && view.isAttachedToWindow) view.eagerInit() }
+        eagerInitDone = false
+        view.post {
+            if (attached && authoring === view && view.isAttachedToWindow) {
+                view.eagerInit()
+                eagerInitDone = true
+            }
+        }
     }
 
     private fun removeAuthoring() {
+        eagerInitDone = false
         authoring?.removeFinishedStrokesListener(finished)
         authoring = null
         frame?.let(host::removeView)
@@ -111,15 +140,17 @@ internal class FrontBufferedInkController(
     private fun pressure(point: InkPoint, style: BrushStyle) =
         engine.inputPressure(point, style)
 
-    fun append(point: InkPoint, style: BrushStyle, width: Int, height: Int, zoom: Float, panX: Float, panY: Float) {
+    fun append(point: InkPoint, style: BrushStyle, width: Int, height: Int, zoom: Float, panX: Float, panY: Float): Boolean {
         val id = active
         if (id == null) {
+            if (!isReady) return false
             // The page was scrolled while the last stroke was still wet: the saved strokes take over, and the layer moves.
             if (hasPending && frame?.isOverWindow(host) == false) reset()
             place()
         }
-        val view = checkNotNull(authoring)
+        val view = authoring ?: return false
         if (id == null) {
+            if (!isReady) return false
             heightUnits = JetpackInkEngine.heightUnits(width.toFloat(), height.toFloat())
             transform.setScale(width / JetpackInkEngine.DOCUMENT_WIDTH * zoom, height / heightUnits * zoom)
             transform.postTranslate(panX - (frame?.translationX ?: 0f), panY - (frame?.translationY ?: 0f))
@@ -138,6 +169,7 @@ internal class FrontBufferedInkController(
             view.addToStroke(batch, id)
         }
         lastPoint = point
+        return true
     }
 
     fun finish(source: InkStroke) {
@@ -146,27 +178,66 @@ internal class FrontBufferedInkController(
         val style = checkNotNull(activeStyle)
         pending[id] = source
         active = null; lastPoint = null; activeStyle = null
+        if (pendingResetAfterActive) {
+            reset()
+            return
+        }
         // Last accepted sample only. No fabricated nib-lift coordinate or zero-pressure tail.
         val end = input(last, style)
         val view = authoring
         // Finishing makes Ink hide the wet layer, and some phones show that a few frames before the page with the saved
         // stroke, so the stroke blinked (issue #33). The page draws opaque ink at once and the wet copy stays a little longer.
         if (!overlaps(source)) view?.finishStroke(end, id)
-        else host.postDelayed({ if (view != null && authoring === view && id in pending) view.finishStroke(end, id) }, HANDOFF_OVERLAP_MS)
+        else {
+            val task = Runnable {
+                delayedOpaqueFinish.remove(id)
+                if (view != null && authoring === view && id in pending) view.finishStroke(end, id)
+            }
+            delayedOpaqueFinish[id] = task
+            host.postDelayed(task, HANDOFF_OVERLAP_MS)
+        }
         onVisibilityChanged()
     }
 
     fun cancelActive() {
         active?.let { authoring?.cancelStroke(it) }
         active = null; lastPoint = null; activeStyle = null
+        if (pendingResetAfterActive) reset()
     }
 
     fun reconcile(strokes: List<InkStroke>) {
-        if (pending.values.any { source -> strokes.none { it.id == source.id && it == source } }) reset()
+        if (pending.values.any { source -> strokes.none { it.id == source.id && it == source } }) {
+            if (hasActive) pendingResetAfterActive = true else reset()
+        }
+    }
+
+    /**
+     * Clears delayed opaque wet copies without tearing down the hardware SurfaceView.
+     * Dry opaque strokes are already persisted and drawn by the page, so zooming/resizing right after
+     * lifting the pen never triggers a SurfaceView destroy/recreate flash or eagerInit stall.
+     */
+    fun settleForViewportChange() {
+        if (hasActive) cancelActive()
+        if (delayedOpaqueFinish.isNotEmpty()) {
+            val view = authoring
+            val entries = delayedOpaqueFinish.entries.toList()
+            delayedOpaqueFinish.clear()
+            for ((id, task) in entries) {
+                host.removeCallbacks(task)
+                pending.remove(id)
+                view?.cancelStroke(id)
+            }
+        }
+        if (pending.isNotEmpty()) reset()
     }
 
     /** Viewport/tool/document edits use the already persisted vectors instead of stale wet ink. */
     fun reset() {
+        pendingResetAfterActive = false
+        if (delayedOpaqueFinish.isNotEmpty()) {
+            delayedOpaqueFinish.values.forEach { host.removeCallbacks(it) }
+            delayedOpaqueFinish.clear()
+        }
         if (!hasActive && !hasPending) return
         cancelActive()
         pending.clear()
@@ -177,6 +248,9 @@ internal class FrontBufferedInkController(
 
     fun detach() {
         attached = false
+        pendingResetAfterActive = false
+        delayedOpaqueFinish.values.forEach { host.removeCallbacks(it) }
+        delayedOpaqueFinish.clear()
         cancelActive(); pending.clear()
         host.viewTreeObserver.removeOnPreDrawListener(placement)
         removeAuthoring()
@@ -188,8 +262,13 @@ internal class FrontBufferedInkController(
         const val HANDOFF_OVERLAP_MS = 100L
     }
 
-    private fun hasSurface(view: View): Boolean = view is SurfaceView ||
-        (view is ViewGroup && (0 until view.childCount).any { hasSurface(view.getChildAt(it)) })
+    private fun findSurfaceView(view: View): SurfaceView? = when (view) {
+        is SurfaceView -> view
+        is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findSurfaceView(view.getChildAt(it)) }
+        else -> null
+    }
+
+    private fun hasSurface(view: View): Boolean = findSurfaceView(view) != null
 }
 
 /**
@@ -218,8 +297,13 @@ private class WetInkFrame(context: Context) : FrameLayout(context) {
 
     fun moveOverWindow(host: View) {
         // The window can change size while the page keeps its own.
-        if (width != minOf(host.width, windowWidth()) || height != minOf(host.height, windowHeight())) requestLayout()
+        if (host.width > 0 && host.height > 0 &&
+            (width != minOf(host.width, windowWidth()) || height != minOf(host.height, windowHeight()))) {
+            requestLayout()
+        }
         host.getLocationInWindow(at)
-        translationX = offsetX(host); translationY = offsetY(host)
+        val nx = offsetX(host); val ny = offsetY(host)
+        if (translationX != nx) translationX = nx
+        if (translationY != ny) translationY = ny
     }
 }

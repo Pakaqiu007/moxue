@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
@@ -46,13 +47,24 @@ private const val origin="https://classroom.invalid"
 private const val asset="classroom/index.html"
 private const val marker=0x4D4F5731
 private val learningIO=Dispatchers.IO.limitedParallelism(1)
-private val historyIO=Dispatchers.IO.limitedParallelism(1)
+internal val historyIO=Dispatchers.IO.limitedParallelism(1)
 
 internal data class StudyInsert(val pageId:String,val text:String="",val path:String="",val replace:String="",val aspect:Float=.567f)
-internal class StudyPanel(val home:Boolean=false){
+internal data class PendingPracticeInsert(
+    val id: String,
+    val topic: String,
+    val item: PracticeItem,
+    val targetNoteId: String = "",
+    val targetPageId: String = "",
+)
+internal class StudyPanel(val home:Boolean=false, val studio:Boolean=home){
+    val full get() = home || studio
     val desk = StudyDesk()
     var scan by mutableStateOf<ScanPreview?>(null)
     var applyCovers: ((StudyCrop,JSONArray,Boolean) -> String)? = null
+    var practiceRequest by mutableStateOf<PendingPracticeInsert?>(null)
+    var pendingPracticeOutcome by mutableStateOf<PracticeOutcome?>(null)
+    var coachRefreshTick by mutableIntStateOf(0)
     fun scanPage(view: InkCanvasView?) {
         view?.flushInput()
         desk.captureSide=desk.target!=null
@@ -160,7 +172,8 @@ private fun openWidget(ctx:Context,img:InkImage):JSONObject{
 }
 
 @Composable
-internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,view:InkCanvasView?){
+internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,view:InkCanvasView?,
+                           coachOpen:Boolean=false,onToggleCoach:(()->Unit)?=null){
     val scope=rememberCoroutineScope()
     val ctx=LocalContext.current
     var menu by remember {mutableStateOf(false)}
@@ -169,8 +182,10 @@ internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,v
     Surface(shape=RoundedCornerShape(14.dp),color=FolioColors.Surface,
         border=androidx.compose.foundation.BorderStroke(1.dp,ChromeLine),shadowElevation=2.dp) {
       Row(Modifier.animateContentSize(tween(180)).padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically) {
-        @Composable fun item(icon: InkIcon, label:String, click:()->Unit) {
-            Column(Modifier.widthIn(min=46.dp).heightIn(min=48.dp).clickable(onClick=click).padding(horizontal=4.dp),
+        @Composable fun item(icon: InkIcon, label:String, tag:String="", click:()->Unit) {
+            Column(Modifier.widthIn(min=46.dp).heightIn(min=48.dp)
+                .let { if (tag.isNotEmpty()) it.testTag(tag) else it }
+                .clickable(onClick=click).padding(horizontal=4.dp),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                 InkSymbol(icon,Modifier.size(17.dp),ChromeInk)
                 Text(label,color=ChromeInk,fontSize=11.sp,lineHeight=15.sp,maxLines=1)
@@ -191,6 +206,9 @@ internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,v
             }
         }
         item(InkIcon.Study,"扫屏背诵"){panel.scanPage(view)}
+        if (onToggleCoach != null) {
+            item(InkIcon.SplitHandwriting, if (coachOpen) "伴学中" else "伴学", "study-coach-toggle") { onToggleCoach() }
+        }
         if(!split||img!=null)item(InkIcon.Cards,if(panel.minimized)"展开 AI" else if(img!=null)"打开组件" else "AI"){
             if(img==null||panel.minimized)panel.show()
             else scope.launch {
@@ -204,21 +222,50 @@ internal fun StudyControls(panel:StudyPanel,page:NotebookPage,selected:String?,v
 }
 
 @Composable
-internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->Unit={}){
+internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->Unit={},
+                       repo: NotebookViewModel, onOpenCard: (String) -> Unit = {},
+                       onPracticeInNote: (PendingPracticeInsert) -> Unit = {},
+                       jump: (Notebook, String) -> Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val vault=remember { InkVault(ctx.applicationContext) }
     var cfg by remember{mutableStateOf(profileFor("DeepSeek"))}
     var configure by remember{mutableStateOf(false)}
+    var notePicker by remember{mutableStateOf(false)}
     var provider by remember{mutableStateOf<TeachingProvider?>(null)}
     var web by remember{mutableStateOf<WebView?>(null)}
     var ready by remember{mutableStateOf(false)}
     val latest by rememberUpdatedState(insert)
+    val latestPractice by rememberUpdatedState(onPracticeInNote)
     val history=remember{AtomicFile(File(ctx.filesDir,"study-chats-v1.json"))}
+    val pictures=remember{QuestionPictures(File(ctx.noBackupFilesDir,"question-pictures"))}
+    val studyCoach = remember { LocalStudyCoach(InkCoachHooks.coachTransport(ctx.applicationContext)) }
+    var coachGenJob by remember { mutableStateOf<Job?>(null) }
     fun send(data:JSONObject){
         web?.evaluateJavascript("window.receive("+data.toString()+")",null)
     }
+    val speaker = remember { StudySpeaker(ctx.applicationContext) { ticket, message ->
+        send(jo("type" to "speechEnd", "ticket" to ticket, "error" to message))
+    } }
+    fun silence() {
+        speaker.stop()
+        if (ready) send(jo("type" to "silence"))
+    }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val listener = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) silence()
+        }
+        lifecycle.addObserver(listener)
+        onDispose { lifecycle.removeObserver(listener) }
+    }
     fun error(msg:String)=send(jo("type" to "notice","text" to msg))
+    fun pageOrigin(pid:String):JSONObject? {
+        if (pid.isEmpty()) return null
+        val book = repo.notebooks.firstOrNull { it.deletedAt == 0L && it.pages.any { p -> p.id == pid } } ?: return null
+        val idx = book.pages.indexOfFirst { it.id == pid }
+        return jo("noteId" to book.id, "noteName" to book.title.ifBlank { "未命名笔记" }.take(60), "pageId" to pid, "pageIndex" to idx)
+    }
     fun io(job:()->JSONObject){
         scope.launch{
             try{send(withContext(Dispatchers.IO){job()})}
@@ -245,21 +292,133 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
         if(uri!=null)io{readInput(ctx,uri)}
     }
     val library=remember { LearningStore(ctx.applicationContext) }
-    val documents=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) scope.launch {
-            error("正在本机提取文字…")
+    var importing by remember { mutableStateOf<Job?>(null) }
+    fun readAllMemories(): List<ReviewMemory> = buildList {
+        var offset = 0
+        while (offset < 500) {
+            val batch = library.memories(100, offset)
+            addAll(batch)
+            if (batch.size < 100) break
+            offset += 100
+        }
+    }
+    suspend fun buildCoachState(selectedIds: Set<String>?): JSONObject {
+        val all = readAllMemories()
+        val deckCards = library.handle(jo("type" to "deck")).getJSONArray("cards")
+        val titleMap = mutableMapOf<String, Pair<String, Int>>()
+        for (i in 0 until deckCards.length()) {
+            val c = deckCards.getJSONObject(i)
+            titleMap[c.getString("id")] = c.optString("title") to c.optInt("days", 0)
+        }
+        val today = studyToday()
+        val selected = if (selectedIds == null) all else all.filter { it.cardId in selectedIds }
+        val points = studyCoach.analyze(selected)
+        val plan = studyCoach.plan(points, today, 7)
+        val cardsJson = JSONArray()
+        for (m in all) {
+            val (title, days) = titleMap[m.cardId] ?: (m.problemType.ifBlank { "错题" } to 0)
+            cardsJson.put(jo(
+                "cardId" to m.cardId,
+                "title" to title,
+                "problemType" to m.problemType,
+                "topics" to JSONArray(m.topics),
+                "mistakeTags" to JSONArray(m.mistakeTags),
+                "days" to days,
+                "due" to SpacedRepetition.isDue(m.progress, today),
+                "reps" to (m.progress?.reps ?: 0),
+                "lapses" to (m.progress?.lapses ?: 0),
+                "selected" to (selectedIds == null || m.cardId in selectedIds),
+            ))
+        }
+        val pointsJson = JSONArray()
+        for (p in points) {
+            pointsJson.put(jo(
+                "topic" to p.topic,
+                "reason" to p.reason,
+                "weight" to p.weight,
+                "evidenceCardIds" to JSONArray(p.evidenceCardIds),
+                "problemTypes" to JSONArray(p.problemTypes),
+                "mistakes" to JSONArray(p.mistakes),
+            ))
+        }
+        val planJson = JSONArray()
+        for (g in plan) {
+            planJson.put(jo(
+                "day" to g.day,
+                "offset" to (g.day - today),
+                "topic" to g.point.topic,
+                "count" to g.count,
+            ))
+        }
+        val practicesJson = JSONArray()
+        for (rec in CoachPracticeShelf.list()) {
+            practicesJson.put(jo(
+                "id" to rec.id,
+                "topic" to rec.topic,
+                "question" to rec.item.question,
+                "hint" to rec.item.hint,
+                "explanation" to rec.item.explanation,
+                "status" to rec.status,
+                "noteSummary" to rec.summary,
+                "archivedCardId" to rec.archivedCardId,
+            ))
+        }
+        return jo(
+            "type" to "coachState",
+            "cards" to cardsJson,
+            "points" to pointsJson,
+            "plan" to planJson,
+            "practices" to practicesJson,
+            "today" to today,
+            "modelReady" to cfg.publicProfile().optBoolean("ready"),
+        )
+    }
+    fun failure(e:Exception) = when (e) {
+        is CourseImportError -> e.hint
+        is java.nio.charset.CharacterCodingException -> "无法解码，请将文本另存为 UTF-8 后重试"
+        is android.database.sqlite.SQLiteFullException -> "本机存储空间不足，请清理后再试"
+        is android.database.sqlite.SQLiteException -> "本机资料库写入失败，请检查存储空间后重试"
+        is SecurityException -> "无法读取文件，请重新选择本机文件并允许访问"
+        is java.io.FileNotFoundException -> "文件已移动或无法读取，请先保存到本机"
+        is java.io.IOException -> "文件读取失败，请检查文件是否损坏或加密"
+        else -> "未能解析资料，请检查文件格式并重试"
+    }
+    fun startImport(work: suspend ((String)->Unit) -> JSONObject) {
+        if(importing != null) return
+        val job = scope.launch(start=CoroutineStart.LAZY) {
+            val active = coroutineContext.job
             try {
                 send(withContext(learningIO) {
-                    var imported=0
-                    for (uri in uris.take(12)) {
-                        ensureActive()
-                        try { library.importUri(uri); imported++ } catch (_:Exception) { /* report count only */ }
+                    work { text ->
+                        active.ensureActive()
+                        scope.launch {
+                            if (active.isActive) send(jo("type" to "importProgress","text" to text))
+                        }
                     }
-                    val missed=uris.size-imported
-                    library.sources("已加入 $imported 份" + if(missed>0)"，$missed 份未加入，请检查文字层、格式和大小" else "，勾选后使用")
                 })
-            } catch(e:CancellationException){throw e}
-            catch(_:Exception){error("无法导入课程资料")}
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) { send(jo("type" to "libraryError","text" to failure(e))) }
+            finally { if (importing===active) importing=null }
+        }
+        importing=job
+        job.start()
+    }
+    val documents=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        startImport { progress ->
+            val added = JSONArray()
+            val failed = mutableListOf<String>()
+            val files = uris.take(12)
+            for ((index,uri) in files.withIndex()) {
+                val prefix = "第 ${index+1} / ${files.size} 份"
+                progress("$prefix · 正在读取文件")
+                try {
+                    added.put(library.importUri(uri) { progress("$prefix · $it") })
+                } catch(e:CancellationException) { throw e }
+                catch(e:Exception) { failed += "$prefix · ${failure(e)}" }
+            }
+            if (uris.size>12) failed += "一次最多导入 12 份，请再次选择其余资料"
+            val headline = if (uris.isEmpty()) "已取消选择文件" else "已导入 ${added.length()} 份"
+            library.sources((listOf(headline)+failed).joinToString("\n")).put("selectedIds",added)
         }
     }
     fun stop(){
@@ -277,25 +436,208 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                         (if(stored.has("source"))stored else profileFor(source)) to list
                     }
                     cfg=sessions.first
-                    send(jo("type" to "init","profile" to cfg.publicProfile(),"sessions" to sessions.second,"page" to pageId))
+                    val initPacket = jo("type" to "init","profile" to cfg.publicProfile(),"sessions" to sessions.second,"page" to pageId,"full" to panel.full,"home" to panel.home)
+                    pageOrigin(pageId)?.let { initPacket.put("origin", it) }
+                    send(initPacket)
                     ready=true
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){error("历史或凭据不可读，已停止加载")}
             }
             "settings"->configure=true
             "attach"->pick.launch(arrayOf("image/*","text/*","application/json"))
-            "documents"->documents.launch(arrayOf("*/*"))
+            "documents"->try { documents.launch(arrayOf("*/*")) }
+                catch (_:android.content.ActivityNotFoundException) {
+                    send(jo("type" to "libraryError","text" to "找不到系统文件选择器，请启用系统文件应用"))
+                }
+            "cancelImport"->{
+                importing?.cancel()
+                scope.launch { send(withContext(learningIO) { library.sources("已停止，完成导入的资料仍保留在库中") }) }
+            }
+            "speak" -> if (!panel.minimized && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                speaker.play(d.getString("ticket"), d.getString("line"), d.optBoolean("tutor"), d.optDouble("speed"))
+            } else silence()
+            "silence" -> speaker.stop()
+            "listNotes" -> {
+                val books = JSONArray()
+                repo.notebooks.filter { it.deletedAt == 0L }.forEach {
+                    books.put(jo("id" to it.id, "name" to it.title, "pages" to it.pages.size))
+                }
+                send(jo("type" to "notes", "books" to books))
+            }
+            "syncNote" -> {
+                val note = repo.notebooks.find { it.deletedAt == 0L && it.id == d.optString("id") }
+                startImport { progress ->
+                    if (note == null) throw CourseImportError("原笔记已删除或不能访问")
+                    val extracted = CourseOcr(ctx.applicationContext).use { it.readNotebook(note,progress) }
+                    progress("正在建立笔记索引")
+                    val id = library.importNotebook(note,extracted)
+                    val result = library.sources(selectedDocId=if (d.optBoolean("select")) id else "")
+                    val pages = result.getJSONArray("docs").items().first { it.getString("id")==id }.getInt("pages")
+                    result.put("message",if(pages==0) "已同步，当前没有可检索文字。可补充文字框或大纲后再次同步。"
+                        else "笔记已同步，${note.pages.size} 页中有 $pages 页可检索")
+                }
+            }
+            "captureCheck" -> if (!panel.home) {
+                if (panel.mode == 1) panel.mode = 2
+                panel.desk.captureSide = panel.desk.target != null
+                panel.capture = QuestionShape.Rect
+            }
+            "openNote" -> {
+                val targetId = d.optString("id")
+                val targetPage = d.optString("pageId")
+                val cardId = d.optString("cardId")
+                if (cardId.isNotEmpty()) onOpenCard(cardId)
+                when {
+                    targetId == "draft" -> {
+                        val book = Notebook(title = "AI 草稿 " + (repo.notebooks.count { it.infiniteCanvas } + 1),
+                            infiniteCanvas = true, pages = listOf(NotebookPage(template = InfinitePaper("blank").template)))
+                        repo.saveNotes(listOf(book) + repo.notebooks)
+                        jump(book, book.pages.first().id)
+                    }
+                    targetId.isNotEmpty() -> {
+                        val book = repo.notebooks.find { it.deletedAt == 0L && it.id == targetId }
+                        if (book == null) error("原笔记已删除或无法访问")
+                        else if (targetPage.isNotEmpty()) {
+                            if (book.pages.any { it.id == targetPage }) jump(book, targetPage)
+                            else error("原笔记页已不存在")
+                        } else jump(book, book.lastViewedPageId ?: book.pages.firstOrNull()?.id.orEmpty())
+                    }
+                    else -> notePicker = true
+                }
+            }
+            "jumpPassage" -> scope.launch {
+                val result = try { withContext(learningIO) { library.handle(d) } }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { error("无法定位引用"); return@launch }
+                val row = result.optJSONArray("rows")?.optJSONObject(0)
+                val book = repo.notebooks.find { it.deletedAt == 0L && it.id == row?.optString("noteId") }
+                val target = row?.optString("pageId").orEmpty()
+                if (book != null && book.pages.any { it.id == target }) jump(book, target)
+                else error("原页不存在，请先同步笔记")
+            }
+            "saveSpace","dropSpace","readPassage","restorePassages",
             "sources","forget","retrieve","collect","deck","readCard","dropCard","grade"->scope.launch {
                 try { send(withContext(learningIO){library.handle(d)}) }
                 catch(e:CancellationException){throw e}
-                catch(_:Exception){send(jo("type" to "libraryError","text" to "操作未完成，请检查资料或缩小题图"))}
+                catch(e:Exception){
+                    val hint = when(type) {
+                        "collect" -> "错题卡保存失败，请检查题干或缩小题图"
+                        "retrieve" -> "检索失败，请重新选择资料或尝试更短的关键词"
+                        "saveSpace" -> "保存失败，请检查空间名称和资料选择"
+                        else -> if(e is android.database.sqlite.SQLiteException) failure(e) else "本机资料操作失败，请重新打开资料库"
+                    }
+                    send(jo("type" to "libraryError","text" to hint))
+                }
+            }
+            "coachLoad","coachAnalyze" -> scope.launch {
+                try {
+                    val idsArr = d.optJSONArray("cardIds")
+                    val selectedIds = idsArr?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
+                    send(withContext(learningIO) { buildCoachState(selectedIds) })
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    send(jo("type" to "coachError", "code" to "STORAGE", "text" to "读取薄弱点记忆失败，请重试"))
+                }
+            }
+            "coachCancel" -> {
+                coachGenJob?.cancel()
+                coachGenJob = null
+                send(jo("type" to "coachError", "code" to "CANCELLED", "text" to "已取消生成变式练习"))
+            }
+            "coachGenerate" -> {
+                val topic = d.optString("topic").trim()
+                val count = d.optInt("count", 2).coerceIn(1, 5)
+                val idsArr = d.optJSONArray("cardIds")
+                val selectedIds = idsArr?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
+                coachGenJob?.cancel()
+                val job = scope.launch {
+                    val activeJob = coroutineContext.job
+                    try {
+                        val point = withContext(learningIO) {
+                            val all = readAllMemories()
+                            val chosen = if (selectedIds == null) all else all.filter { it.cardId in selectedIds }
+                            studyCoach.analyze(chosen).firstOrNull { it.topic == topic }
+                        }
+                        if (point == null) {
+                            send(jo("type" to "coachError", "code" to "EMPTY", "text" to "所选错题卡中未找到该薄弱点，请刷新后重试"))
+                            return@launch
+                        }
+                        val generated = withContext(Dispatchers.IO) {
+                            studyCoach.generate(PracticeGoal(point, studyToday(), count))
+                        }
+                        if (coachGenJob !== activeJob) return@launch
+                        val created = CoachPracticeShelf.putAll(point.topic, generated)
+                        val itemsJson = JSONArray()
+                        for (rec in created) {
+                            itemsJson.put(jo(
+                                "id" to rec.id,
+                                "topic" to rec.topic,
+                                "question" to rec.item.question,
+                                "hint" to rec.item.hint,
+                                "explanation" to rec.item.explanation,
+                                "status" to rec.status,
+                                "noteSummary" to rec.summary,
+                                "archivedCardId" to rec.archivedCardId,
+                            ))
+                        }
+                        send(jo("type" to "coachPractice", "topic" to point.topic, "items" to itemsJson))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: CoachFailure) {
+                        if (coachGenJob === activeJob) {
+                            val msg = when (e.error) {
+                                InkError.UNCONFIGURED -> "模型未配置，请先在模型设置完成配置"
+                                InkError.BUSY -> "上一轮练习正在生成中，请稍候"
+                                InkError.TIMEOUT -> "变式练习生成超时，请重试"
+                                InkError.INVALID_RESPONSE -> "模型返回的练习格式不规范，请重试"
+                                else -> "网络连接失败，请检查网络后重试"
+                            }
+                            send(jo("type" to "coachError", "code" to e.error.name, "text" to msg))
+                        }
+                    } catch (_: Exception) {
+                        if (coachGenJob === activeJob) {
+                            send(jo("type" to "coachError", "code" to "TRANSPORT", "text" to "变式练习生成失败，请重试"))
+                        }
+                    } finally {
+                        if (coachGenJob === activeJob) coachGenJob = null
+                    }
+                }
+                coachGenJob = job
+            }
+            "practiceInNote" -> {
+                val pid = d.optString("id")
+                val rec = CoachPracticeShelf.get(pid)
+                if (rec == null) {
+                    error("该变式练习已失效，请重新生成")
+                } else {
+                    latestPractice(PendingPracticeInsert(
+                        id = rec.id,
+                        topic = rec.topic,
+                        item = rec.item,
+                        targetNoteId = d.optString("noteId"),
+                        targetPageId = d.optString("pageId"),
+                    ))
+                }
             }
             "stop"->stop()
+            "readPicture"->scope.launch {
+                val id=d.optString("id")
+                val src=withContext(historyIO) {
+                    try { pictures.read(id) } catch(_:Exception) { null }
+                }
+                send(jo("type" to "picture","id" to id,"src" to src.orEmpty()))
+            }
             "save"->scope.launch(historyIO){
                 try{
+                    val sessions=d.getJSONArray("sessions")
+                    val ids=pictures.referenced(sessions)
+                    val picture=d.optJSONObject("picture")
+                    val failed=picture!=null && runCatching { pictures.put(picture,ids) }.isFailure
                     val out=history.startWrite()
-                    try{out.write(d.getJSONArray("sessions").toString().toByteArray());history.finishWrite(out)}
+                    try{out.write(sessions.toString().toByteArray());history.finishWrite(out)}
                     catch(e:Exception){history.failWrite(out);throw e}
+                    pictures.retain(ids)
+                    if(failed) withContext(Dispatchers.Main){error("题图未能存入本机，请在关闭课堂前收进错题卡")}
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){withContext(Dispatchers.Main){error("本机存储失败")}}
             }
@@ -350,18 +692,85 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
     }
     val handler by rememberUpdatedState<(JSONObject)->Unit>{handle(it)}
     LaunchedEffect(ready,pageId){
-        if(ready && pageId.isNotEmpty())send(jo("type" to "page","page" to pageId))
+        if(ready && pageId.isNotEmpty()){
+            val pkt = jo("type" to "page","page" to pageId)
+            pageOrigin(pageId)?.let { pkt.put("origin", it) }
+            send(pkt)
+        }
     }
     LaunchedEffect(ready,panel.pending){
         if(ready)panel.pending?.let{send(it);panel.pending=null}
     }
-    DisposableEffect(Unit){onDispose{stop();CoroutineScope(learningIO).launch { library.close() };web?.stopLoading();web?.destroy()}}
+    LaunchedEffect(ready, panel.pendingPracticeOutcome) {
+        if (ready) {
+            panel.pendingPracticeOutcome?.let { out ->
+                send(jo(
+                    "type" to "practiceOutcome",
+                    "id" to out.id,
+                    "status" to out.status,
+                    "summary" to out.summary,
+                    "archivedCardId" to out.archivedCardId,
+                ))
+                panel.pendingPracticeOutcome = null
+            }
+        }
+    }
+    LaunchedEffect(ready, panel.coachRefreshTick) {
+        if (ready && panel.coachRefreshTick > 0) {
+            try {
+                val deck = withContext(learningIO) { library.handle(jo("type" to "deck")) }
+                val coach = withContext(learningIO) { buildCoachState(null) }
+                send(deck)
+                send(coach)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Ignore background refresh failure */ }
+        }
+    }
+    DisposableEffect(Unit){onDispose{coachGenJob?.cancel();speaker.close();stop();CoroutineScope(learningIO).launch { library.close() };web?.stopLoading();web?.destroy()}}
     if(configure)TeacherSettings(vault,cfg,{configure=false}){cfg=it;configure=false;send(jo("type" to "profile","profile" to it.publicProfile()))}
+    if(notePicker) AlertDialog(
+        onDismissRequest={ notePicker=false },
+        containerColor=FolioColors.Surface,
+        titleContentColor=FolioColors.Ink,
+        textContentColor=FolioColors.Ink,
+        title={ Text("在原版编辑器中打开笔记", fontSize=16.sp, fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold) },
+        confirmButton={ TextButton({ notePicker=false }) { Text("取消", color=FolioColors.Muted) } },
+        text={
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("将保留右侧 AI 课堂分屏，可直接用原软件全套笔具手写。", fontSize=12.sp, color=FolioColors.Muted)
+                Button({
+                    notePicker=false
+                    val book = Notebook(title = "AI 草稿 " + (repo.notebooks.count { it.infiniteCanvas } + 1),
+                        infiniteCanvas = true, pages = listOf(NotebookPage(template = InfinitePaper("blank").template)))
+                    repo.saveNotes(listOf(book) + repo.notebooks)
+                    jump(book, book.pages.first().id)
+                }, Modifier.fillMaxWidth(), colors=ButtonDefaults.buttonColors(containerColor=FolioColors.Ink, contentColor=FolioColors.Surface)) {
+                    Text("＋ 新建无限草稿白板")
+                }
+                val live = repo.notebooks.filter { it.deletedAt == 0L }.sortedByDescending { it.updatedAt }
+                if (live.isNotEmpty()) {
+                    Text("选择已有笔记", fontSize=12.sp, color=FolioColors.Muted, modifier=Modifier.padding(top=4.dp))
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=240.dp)) {
+                        items(live.size) { idx ->
+                            val item = live[idx]
+                            Row(Modifier.fillMaxWidth().clickable {
+                                notePicker=false
+                                jump(item, item.lastViewedPageId ?: item.pages.firstOrNull()?.id.orEmpty())
+                            }.padding(vertical=10.dp), verticalAlignment=Alignment.CenterVertically) {
+                                Text(item.title.ifBlank { "未命名笔记" }, Modifier.weight(1f), maxLines=1, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis, color=FolioColors.Ink)
+                                Text(if (item.infiniteCanvas) "白板" else "${item.pages.size} 页", fontSize=12.sp, color=FolioColors.Muted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
     BackHandler(panel.mode!=0&&!panel.minimized){
         if(panel.home)panel.mode=0 else panel.minimized=true
     }
     LaunchedEffect(panel.minimized){
-        if(panel.minimized){web?.clearFocus();web?.onPause()}else web?.onResume()
+        if(panel.minimized){silence();web?.clearFocus();web?.onPause()}else web?.onResume()
     }
     BoxWithConstraints(Modifier.fillMaxSize().imePadding()){
         val density=LocalDensity.current
@@ -379,25 +788,29 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                 }
             }
         }
-        Surface(if(panel.minimized)Modifier.size(0.dp) else pos.width(w).height(h),shape=RoundedCornerShape(if(floating)16.dp else 0.dp),shadowElevation=if(panel.minimized)0.dp else 10.dp){
+        Surface(if(panel.minimized)Modifier.size(0.dp) else pos.width(w).height(h),shape=RoundedCornerShape(if(floating)16.dp else 0.dp),color=FolioColors.Surface,shadowElevation=if(panel.minimized)0.dp else 10.dp){
             Row{
                 Column(Modifier.weight(1f)){
-                    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()){
-                        Text("⠿  墨学",Modifier.weight(1f).pointerInput(floating,w,h,maxW,maxH){
+                    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().background(FolioColors.Surface).padding(horizontal=6.dp,vertical=2.dp)){
+                        Text(if(panel.home)"AI 课堂" else if(panel.studio)"⠿  AI 课堂" else "⠿  AI 助教",Modifier.weight(1f).pointerInput(floating,w,h,maxW,maxH){
                             if(floating)detectDragGestures{c,d->c.consume();with(density){
                                 panel.x=(panel.x+d.x.toDp()).coerceIn(0.dp,maxW-w)
                                 panel.y=(panel.y+d.y.toDp()).coerceIn(0.dp,maxH-h)
                             }}
-                        }.padding(10.dp),fontSize=13.sp,maxLines=1)
+                        }.padding(horizontal=8.dp,vertical=6.dp),fontSize=13.sp,color=FolioColors.Ink,maxLines=1)
+                        if(panel.home) TextButton({ notePicker=true }, contentPadding=PaddingValues(horizontal=10.dp,vertical=2.dp)) {
+                            Text("✎ 开笔记手写", fontSize=12.sp, color=FolioColors.Ink)
+                        }
                         if(panel.mode==2 && panel.desk.id==null) Text(if(panel.desk.left)"靠右" else "靠左",
-                            Modifier.clickable { panel.desk.left=!panel.desk.left }.padding(6.dp), fontSize=12.sp)
+                            Modifier.clickable { panel.desk.left=!panel.desk.left }.padding(6.dp), fontSize=12.sp, color=FolioColors.Muted)
                         listOf("全屏","分屏","浮窗","收起").forEachIndexed{i,title->
                             if(i+1!=panel.mode&&(!panel.home||i==3))TextButton({
                                 if(i==3&&!panel.home)panel.minimized=true else panel.mode=(i+1)%4
-                            },contentPadding=PaddingValues(4.dp)){Text(title,fontSize=12.sp)}
+                            },contentPadding=PaddingValues(horizontal=6.dp,vertical=2.dp)){Text(if(panel.home&&i==3)"返回" else title,fontSize=12.sp,color=FolioColors.Muted)}
                         }
-                        if(floating)Text("◢",resize(Modifier.padding(12.dp)))
+                        if(floating)Text("◢",resize(Modifier.padding(10.dp)),color=FolioColors.Muted)
                     }
+                    HorizontalDivider(color=ChromeLine)
                     AndroidView(modifier=Modifier.fillMaxWidth().weight(1f),factory={context->
                         WebView(context).apply{
                             web=this

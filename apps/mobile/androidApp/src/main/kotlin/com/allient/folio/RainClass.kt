@@ -18,6 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
@@ -302,7 +305,11 @@ internal fun RainConnection(room: RainRoom,desk: StudyDesk,repo: NotebookViewMod
             } catch(e: CancellationException) { throw e }
             catch(_: Exception) { message="无法读取课程，请刷新或重新登录" }
         }
-        AlertDialog(onDismissRequest={ desk.rain=false },title={ Text("雨课堂") },text={
+        AlertDialog(
+            onDismissRequest={ desk.rain=false },
+            modifier=Modifier.semantics { testTagsAsResourceId = true }.testTag("rain-classroom-dialog"),
+            title={ Text("雨课堂") },
+            text={
             Column(Modifier.verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally) {
                 if(!waiting && confirmed==null) Row(Modifier.horizontalScroll(rememberScrollState())) {
                     servers.keys.forEach { label -> DeskAction(label,server==label) { if(server!=label) { loggingIn=false; server=label } } }
@@ -311,8 +318,11 @@ internal fun RainConnection(room: RainRoom,desk: StudyDesk,repo: NotebookViewMod
                 if(lesson==null) {
                     qr?.let { Image(it.asImageBitmap(),"微信扫码登录",Modifier.size(194.dp)) }
                     Text(message,Modifier.padding(vertical=10.dp),fontSize=14.sp)
-                    if(live?.isEmpty()==true) {
-                        if (BuildConfig.DEBUG) FilledTonalButton({ desk.rain=false; onPractice() }) { Text("没有课？离线试课") }
+                    if (BuildConfig.DEBUG) {
+                        FilledTonalButton(
+                            onClick = { desk.rain=false; onPractice() },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("rain-offline-practice-btn"),
+                        ) { Text("离线试课 · 免登录，不签到") }
                     }
                     live?.forEach { item -> FilledTonalButton({confirmed=item},Modifier.fillMaxWidth()) { Text(item.name) } }
                     TextButton({ if(loggingIn) refresh++ else version++ }) { Text(if(loggingIn)"刷新课程" else "刷新二维码") }

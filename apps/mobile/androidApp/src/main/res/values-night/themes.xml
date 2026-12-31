@@ -1,7 +1,7 @@
 <resources>
-    <!-- Device in dark mode: dark window behind the first frame, so the app does not flash cream. Matches FolioColors (dark). -->
+    <!-- Pre-API 31 dark mode launch background: MoXue matte warm charcoal + centered mark. -->
     <style name="FolioTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:colorAccent">@color/folio_sage</item>
-        <item name="android:windowBackground">@color/folio_window</item>
+        <item name="android:windowBackground">@drawable/launch_screen_moxue</item>
     </style>
 </resources>

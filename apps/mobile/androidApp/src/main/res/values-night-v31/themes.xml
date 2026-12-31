@@ -1,9 +1,11 @@
 <resources>
-    <!-- Android 12+ launch screen on dark paper. -->
+    <!-- Android 12+ dark mode launch screen: MoXue ("墨框视界") animated icon on matte warm charcoal. -->
     <style name="FolioTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:colorAccent">@color/folio_sage</item>
         <item name="android:windowBackground">@color/folio_window</item>
         <item name="android:windowSplashScreenBackground">@color/folio_splash</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/avd_splash_moxue</item>
+        <item name="android:windowSplashScreenAnimationDuration">420</item>
         <item name="android:windowSplashScreenIconBackgroundColor">@color/folio_splash</item>
     </style>
 </resources>

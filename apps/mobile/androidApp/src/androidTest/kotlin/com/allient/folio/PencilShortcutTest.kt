@@ -21,15 +21,23 @@ class PencilShortcutTest {
             val settings = PenButtonSettings(f21DoubleClick = PenAwayAction.Lasso)
             scenario.onActivity { activity ->
                 val old = PenAwayKeys.handler
-                val handler = PenShortcut(true) { seen += settings.awayAction(it); true }
+                val oldHoldPrimary = PenButtonPolicy.holdPrimary
+                val oldOptimistic = PenButtonPolicy.optimisticPrimary
+                val handler = PenShortcut(true, optimisticSingle = false) { seen += settings.awayAction(it); true }
                 try {
+                    PenButtonPolicy.holdPrimary = true
+                    PenButtonPolicy.optimisticPrimary = false
                     PenAwayKeys.handler = handler
                     for (t in listOf(30000L, 30210L)) {
                         activity.dispatchKeyEvent(key(t,false))
                         activity.dispatchKeyEvent(key(t,true))
                     }
                     assertEquals(listOf(PenAwayAction.Lasso),seen)
-                } finally { PenAwayKeys.handler = old }
+                } finally {
+                    PenAwayKeys.handler = old
+                    PenButtonPolicy.holdPrimary = oldHoldPrimary
+                    PenButtonPolicy.optimisticPrimary = oldOptimistic
+                }
             }
             Thread.sleep(PenShortcut.WINDOW_MS + 150)
             scenario.onActivity { assertEquals(listOf(PenAwayAction.Lasso),seen) }
@@ -40,8 +48,8 @@ class PencilShortcutTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val seen = mutableListOf<PenKey>()
         inst.runOnMainSync {
-            val target = PenShortcut(true) { seen += it; true }
-            fun send(e:KeyEvent) { handlePenAwayKey(e,target) }
+            val target = PenShortcut(true, optimisticSingle = false) { seen += it; true }
+            fun send(e:KeyEvent) { handlePenAwayKey(e, { true }, target) }
             send(key(40000,true))
             send(key(41000,false)); send(key(41000,true,duration=500))
             send(key(42000,false)); send(key(42000,true,flags=KeyEvent.FLAG_CANCELED))
@@ -57,10 +65,10 @@ class PencilShortcutTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val seen = mutableListOf<PenKey>()
         inst.runOnMainSync {
-            val target = PenShortcut(true) { seen += it; true }
+            val target = PenShortcut(true, optimisticSingle = false) { seen += it; true }
             fun press(t: Long, id: Int) {
-                handlePenAwayKey(key(t,false,id),target)
-                handlePenAwayKey(key(t,true,id),target)
+                handlePenAwayKey(key(t,false,id), { true }, target)
+                handlePenAwayKey(key(t,true,id), { true }, target)
             }
             press(50000,33); press(50500,33); press(50600,34)
             target.cancel()
@@ -79,9 +87,25 @@ class PencilShortcutTest {
             assertEquals(changed,PenButtonSettings.read(prefs))
             val seen = mutableListOf<PenKey>()
             val target = PenShortcut(false) { seen += it; true }
-            handlePenAwayKey(key(60000,false),target)
-            handlePenAwayKey(key(60000,true),target)
+            handlePenAwayKey(key(60000,false), { true }, target)
+            handlePenAwayKey(key(60000,true), { true }, target)
             assertEquals(listOf(PenKey.Primary),seen)
         } finally { prefs.edit().clear().commit() }
+    }
+
+    @Test fun optimisticSingleSwitchFiresImmediatelyAndRollsBackOnDoubleTap() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val seen = mutableListOf<PenKey>()
+        inst.runOnMainSync {
+            val target = PenShortcut(true, optimisticSingle = true) { seen += it; true }
+            handlePenAwayKey(key(70000, false), { false }, target)
+            assertEquals("Single click fires on ACTION_DOWN with 0ms delay when hold is None", listOf(PenKey.Primary), seen)
+            handlePenAwayKey(key(70000, true), { false }, target)
+            assertEquals(listOf(PenKey.Primary), seen)
+            handlePenAwayKey(key(70150, false), { false }, target)
+            assertEquals("Second tap rolls back optimistic Primary and dispatches F21DoubleClick",
+                listOf(PenKey.Primary, PenKey.Primary, PenKey.F21DoubleClick), seen)
+            target.cancel()
+        }
     }
 }

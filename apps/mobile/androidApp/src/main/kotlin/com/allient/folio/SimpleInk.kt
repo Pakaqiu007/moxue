@@ -39,7 +39,11 @@ internal object SimpleInk {
             ?: Line(stroke, width, height, step, path(stroke, width, height, step), JetpackInkEngine.averageWidth(stroke) * width / 600f).also { lines.put(stroke.id, it) }
         paint.color = stroke.color
         // As wide as the full shape would be, so ink does not turn bolder where it is drawn simply.
-        paint.strokeWidth = maxOf(line.width, MIN_WIDTH / zoom)
+        // At the hairline boundary HWUI switches to filled geometry. Preserve
+        // coverage for near-one-pixel pen traces on non-MSAA surfaces.
+        val pixels = line.width * zoom
+        paint.strokeWidth = if (stroke.brush == "Pen" && pixels in 1f..1.15f) 0f
+            else maxOf(line.width, MIN_WIDTH / zoom)
         canvas.drawPath(line.path, paint)
     }
 
@@ -50,7 +54,11 @@ internal object SimpleInk {
         for (i in 1 until points.size) {
             val nextX = points[i].x * width; val nextY = points[i].y * height
             if (i < points.lastIndex && abs(nextX - x) < step && abs(nextY - y) < step) continue
-            lineTo(nextX, nextY); x = nextX; y = nextY
+            if (stroke.brush == "Pen" && step <= 2f && points.size > 2) {
+                quadTo(x, y, (x + nextX) * .5f, (y + nextY) * .5f)
+                if (i == points.lastIndex) lineTo(nextX, nextY)
+            } else lineTo(nextX, nextY)
+            x = nextX; y = nextY
         }
         // A dot is a line of no length, which only a round end makes visible.
         if (points.size == 1) lineTo(x, y)

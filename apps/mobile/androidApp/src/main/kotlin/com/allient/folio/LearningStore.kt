@@ -16,6 +16,7 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.util.UUID
 import java.util.zip.ZipFile
+import kotlin.math.ln
 
 private val words = Regex("[a-z0-9]+|[\\u3400-\\u9fff]+")
 private fun terms(text: String) = words.findAll(text.lowercase()).flatMap {
@@ -24,21 +25,47 @@ private fun terms(text: String) = words.findAll(text.lowercase()).flatMap {
     else s.asSequence().map { c -> c.toString() } + s.windowedSequence(2)
 }.distinct()
 
-/** Local only. Document bodies stay outside WebView and chat history. */
+private data class PageSlice(val label: String, val text: String, val pageId: String = "", val pageIndex: Int = -1, val outline: String = "")
+internal class CourseImportError(val hint: String) : Exception()
+private fun checkCourse(valid: Boolean, hint: String) {
+    if (!valid) throw CourseImportError(hint)
+}
+
+/** Local only. Only selected candidates cross to the classroom for review. */
 internal class LearningStore(private val ctx: Context, name: String = "learning.db") :
-    SQLiteOpenHelper(ctx, name, null, 1) {
+    SQLiteOpenHelper(ctx, name, null, 2), CoachMemory {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE docs(id TEXT PRIMARY KEY,name TEXT,pages INTEGER)")
+        db.execSQL("CREATE TABLE docs(id TEXT PRIMARY KEY,name TEXT,pages INTEGER,kind TEXT DEFAULT 'file',ref_id TEXT DEFAULT '',updated_at INTEGER DEFAULT 0)")
         db.execSQL("CREATE VIRTUAL TABLE passages USING fts4(doc,location,body,terms,notindexed=doc,notindexed=location,notindexed=body)")
+        db.execSQL("CREATE TABLE passage_meta(doc TEXT,location TEXT,page_id TEXT,page_index INTEGER,outline TEXT DEFAULT '',PRIMARY KEY(doc,location))")
+        db.execSQL("CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,doc_ids TEXT)")
         db.execSQL("CREATE TABLE cards(id TEXT PRIMARY KEY,title TEXT,tags TEXT,payload TEXT,schedule TEXT)")
     }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
 
-    fun importUri(uri: Uri) {
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) {
+            db.execSQL("ALTER TABLE docs ADD COLUMN kind TEXT DEFAULT 'file'")
+            db.execSQL("ALTER TABLE docs ADD COLUMN ref_id TEXT DEFAULT ''")
+            db.execSQL("ALTER TABLE docs ADD COLUMN updated_at INTEGER DEFAULT 0")
+            db.execSQL("CREATE TABLE IF NOT EXISTS passage_meta(doc TEXT,location TEXT,page_id TEXT,page_index INTEGER,outline TEXT DEFAULT '',PRIMARY KEY(doc,location))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT,doc_ids TEXT)")
+        }
+    }
+
+    fun importUri(uri: Uri, progress: (String) -> Unit = {}): String {
         val cr = ctx.contentResolver
-        val name = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        val display = runCatching { cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
-        } ?: uri.lastPathSegment ?: "资料.txt"
+        } }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "资料"
+        val suffix = when (cr.getType(uri)) {
+            "application/pdf" -> "pdf"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+            "text/plain" -> "txt"
+            else -> ""
+        }
+        val name = if (suffix.isNotBlank() && '.' !in display) "$display.$suffix" else display
+        progress("正在读取 " + name.take(64))
         val tmp = File.createTempFile("lesson", ".tmp", ctx.cacheDir)
         try {
             cr.openInputStream(uri)!!.use { input ->
@@ -49,45 +76,57 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                         val n = input.read(buffer)
                         if (n < 0) break
                         size += n
-                        require(size <= 64 * 1024 * 1024)
+                        checkCourse(size <= 64 * 1024 * 1024,"单个文件超过 64 MiB，请拆分后导入")
                         out.write(buffer, 0, n)
                     }
                 }
             }
-            importFile(name.takeLast(120), tmp)
+            progress("正在提取文字")
+            return importFile(name.takeLast(120), tmp, progress)
         } finally { tmp.delete() }
     }
 
-    fun importFile(name: String, file: File) {
-        val pages = mutableListOf<Pair<String,String>>()
+    fun importFile(name: String, file: File, progress: (String) -> Unit = {}): String {
+        val pages = mutableListOf<PageSlice>()
         var count = 0
-        fun add(label: String, raw: String) {
-            val s = raw.replace(Regex("\\s+"), " ").trim()
+        fun add(label: String, raw: String, pageIndex: Int = -1) {
+            val s = raw.replace(Regex("[^\\S\\n]+"), " ").trim()
             count += s.length
-            require(count <= 1_500_000)
-            if (s.isNotEmpty()) pages.add(label to s)
+            checkCourse(count <= 1_500_000,"提取的文字超过 150 万字符，请分章节导入")
+            if (s.isNotEmpty()) pages.add(PageSlice(label, s, "", pageIndex))
         }
         when (name.substringAfterLast('.').lowercase()) {
             "pdf" -> {
                 PDFBoxResourceLoader.init(ctx.applicationContext)
                 PDDocument.load(file, MemoryUsageSetting.setupMixed(8L shl 20)).use { doc ->
-                    require(doc.numberOfPages <= 1000 && doc.currentAccessPermission.canExtractContent())
+                    checkCourse(doc.numberOfPages <= 1000,"PDF 超过 1000 页，请拆分后导入")
+                    checkCourse(doc.currentAccessPermission.canExtractContent(),"此 PDF 不允许提取内容")
                     object : PDFTextStripper() {
                         val buf = java.io.StringWriter()
                         override fun endPage(page: com.tom_roush.pdfbox.pdmodel.PDPage) {
                             super.endPage(page)
-                            add("第 $currentPageNo 页", buf.toString())
+                            if (currentPageNo % 10 == 0) progress("提取 PDF 第 $currentPageNo 页")
+                            add("第 $currentPageNo 页", buf.toString(), currentPageNo - 1)
                             buf.buffer.setLength(0)
                         }
                         fun extract() = writeText(doc, buf)
                     }.extract()
+                    doc.numberOfPages
+                }.let { countPages ->
+                    val present = pages.mapTo(hashSetOf()) { it.pageIndex }
+                    if (present.size < countPages) {
+                        CourseOcr(ctx).use { ocr ->
+                            ocr.readPdf(file,present,progress) { index, text -> add("第 " + (index+1) + " 页",text,index) }
+                        }
+                        pages.sortBy { it.pageIndex }
+                    }
                 }
             }
             "pptx","docx" -> ZipFile(file).use { zip ->
                 var budget = 32L shl 20
                 fun xml(path: String, event: (XmlPullParser) -> Unit) {
                     val entry = requireNotNull(zip.getEntry(path))
-                    require(entry.size in 0..budget)
+                    checkCourse(entry.size in 0..budget,"文档解压后超过 32 MiB，请拆分后导入")
                     budget -= entry.size
                     zip.getInputStream(entry).use { input ->
                         val p = Xml.newPullParser()
@@ -100,11 +139,12 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                     xml(path) { p ->
                         when (p.name) {
                             "t" -> append(p.nextText())
-                            "p","br","tab" -> append(' ')
+                            "p","br" -> append('\n')
+                            "tab" -> append(' ')
                         }
                     }
                 }
-                if (name.endsWith(".docx",true)) add("正文",read("word/document.xml"))
+                if (name.endsWith(".docx",true)) add("正文",read("word/document.xml"),0)
                 else {
                     val targets = mutableMapOf<String,String>()
                     xml("ppt/_rels/presentation.xml.rels") { p ->
@@ -121,50 +161,141 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                             order += requireNotNull(targets[p.getAttributeValue(i)])
                         }
                     }
-                    require(order.size <= 1000)
-                    order.forEachIndexed { i,path -> add("第 "+(i+1)+" 页",read(path)) }
+                    checkCourse(order.size <= 1000,"幻灯片超过 1000 页，请拆分后导入")
+                    order.forEachIndexed { i,path -> add("第 "+(i+1)+" 页",read(path),i) }
                 }
             }
             "txt","md","json","csv" -> {
-                require(file.length() <= 6_000_000)
+                checkCourse(file.length() <= 6_000_000,"文本文件超过 600 万字节，请拆分后导入")
                 val text = file.readBytes().decodeToString(throwOnInvalidSequence = true)
-                require('\u0000' !in text)
-                add("正文",text)
+                checkCourse('\u0000' !in text,"请将文本另存为 UTF-8 后再导入")
+                add("正文",text,0)
             }
-            else -> error("format")
+            else -> throw CourseImportError("不支持该格式，请选择 PDF、PPTX、DOCX、TXT、MD、CSV 或 JSON")
         }
-        require(pages.isNotEmpty())
-        val db = writableDatabase
+        checkCourse(pages.isNotEmpty(),"没有提取到可检索文字，请检查文件内容，或选择有文字层的版本")
+        progress("正在建立索引")
         val id = UUID.randomUUID().toString()
+        writeDocument(id, name, "file", "", System.currentTimeMillis(), pages)
+        return id
+    }
+
+    /** Indexes a local Folio/Moxue notebook (outline, text boxes, sticky notes, cached handwriting) into SQLite. */
+    fun importNotebook(note: Notebook, handwrittenByPage: Map<String, String> = emptyMap()): String {
+        val pages = mutableListOf<PageSlice>()
+        var count = 0
+        val tagLine = note.tags.filter { it.isNotBlank() }.joinToString(" · ")
+        note.pages.forEachIndexed { index, page ->
+            val parts = mutableListOf<String>()
+            if (index == 0 && tagLine.isNotEmpty()) parts += "标签：$tagLine"
+            if (page.outline.isNotBlank()) parts += page.outline.trim()
+            page.texts.forEach { t -> if (t.text.isNotBlank()) parts += t.text.trim() }
+            page.blocks.forEach { b -> if (b.text.isNotBlank()) parts += b.text.trim() }
+            handwrittenByPage[page.id]?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+            val merged = parts.joinToString("\n").replace(Regex("[^\\S\\n]+"), " ").trim()
+            if (merged.isNotEmpty()) {
+                count += merged.length
+                checkCourse(count <= 1_500_000,"笔记文字超过 150 万字符，请拆分后关联")
+                val label = if (note.infiniteCanvas && note.pages.size == 1) "无限白板" else "第 ${index + 1} 页"
+                pages.add(PageSlice(label, merged, page.id, index, page.outline.trim().take(160)))
+            }
+        }
+        val existingId = readableDatabase.rawQuery(
+            "SELECT id FROM docs WHERE kind='note' AND ref_id=? LIMIT 1", arrayOf(note.id)
+        ).use { if (it.moveToFirst()) it.getString(0) else null }
+        if (existingId == null && pages.isEmpty()) {
+            val hasInk = note.pages.any { it.strokes.isNotEmpty() || it.images.isNotEmpty() }
+            throw CourseImportError(if (hasInk) "没有从图片或手写中识别到文字。请在笔记里添加文字框或大纲后重新关联。"
+                else "这本笔记还是空的。请添加内容后再关联。")
+        }
+        val id = existingId ?: UUID.randomUUID().toString()
+        val displayName = note.title.ifBlank { "未命名笔记" }.take(120)
+        writeDocument(id, displayName, "note", note.id, note.updatedAt, pages)
+        return id
+    }
+
+    private fun writeDocument(
+        id: String, name: String, kind: String, refId: String, updatedAt: Long, pages: List<PageSlice>,
+    ) {
+        val db = writableDatabase
         db.beginTransaction()
         try {
-            db.execSQL("INSERT INTO docs VALUES(?,?,?)", arrayOf<Any>(id,name,pages.size))
-            for ((where,s) in pages) {
+            db.delete("passages", "doc=?", arrayOf(id))
+            db.delete("passage_meta", "doc=?", arrayOf(id))
+            db.execSQL("INSERT OR REPLACE INTO docs(id,name,pages,kind,ref_id,updated_at) VALUES(?,?,?,?,?,?)",
+                arrayOf<Any>(id, name, pages.size, kind, refId, updatedAt))
+            for (slice in pages) {
+                val s = slice.text
                 var start = 0
+                var chunkIndex = 0
                 while (true) {
-                    val end = minOf(start+960,s.length)
-                    val part = s.substring(start,end)
-                    val label = if (s.length <= 960) where else "$where · 段 "+(start/840+1)
-                    db.execSQL("INSERT INTO passages VALUES(?,?,?,?)", arrayOf(id,label,part,terms(part).joinToString(" ")))
-                    if (end == s.length) break
-                    start += 840
+                    var end = minOf(start + 960, s.length)
+                    if (end < s.length) {
+                        val boundary = s.lastIndexOfAny(charArrayOf('。', '！', '？', '?', '!', ';', '；', '\n'), end - 1)
+                        if (boundary > start + 520) end = boundary + 1
+                    }
+                    val part = s.substring(start, end).trim()
+                    if (part.isNotEmpty()) {
+                        chunkIndex++
+                        val label = if (start == 0 && end == s.length) slice.label else "${slice.label} · 段 $chunkIndex"
+                        db.execSQL("INSERT INTO passages(doc,location,body,terms) VALUES(?,?,?,?)",
+                            arrayOf(id, label, part, terms(slice.outline + " " + part).joinToString(" ")))
+                        db.execSQL("INSERT OR REPLACE INTO passage_meta(doc,location,page_id,page_index,outline) VALUES(?,?,?,?,?)",
+                            arrayOf<Any>(id, label, slice.pageId, slice.pageIndex, slice.outline))
+                    }
+                    if (end >= s.length) break
+                    start = (end - 120).coerceAtLeast(start + 1)
                 }
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
 
-    fun sources(message: String = ""): JSONObject {
+    fun sources(message: String = "", selectedDocId: String = ""): JSONObject {
         val docs = JSONArray()
-        readableDatabase.rawQuery("SELECT * FROM docs ORDER BY rowid DESC",null).use {
-            while (it.moveToNext()) docs.put(jo("id" to it.getString(0),"name" to it.getString(1),"pages" to it.getInt(2)))
+        readableDatabase.rawQuery("SELECT id,name,pages,kind,ref_id,updated_at FROM docs ORDER BY rowid DESC", null).use {
+            while (it.moveToNext()) docs.put(jo(
+                "id" to it.getString(0),
+                "name" to it.getString(1),
+                "pages" to it.getInt(2),
+                "kind" to (it.getString(3) ?: "file"),
+                "refId" to (it.getString(4) ?: ""),
+                "updatedAt" to it.getLong(5),
+            ))
         }
-        return jo("type" to "sources","docs" to docs,"message" to message)
+        val spaces = JSONArray()
+        readableDatabase.rawQuery("SELECT id,name,doc_ids FROM spaces ORDER BY rowid DESC", null).use {
+            while (it.moveToNext()) {
+                val ids = runCatching { JSONArray(it.getString(2)) }.getOrElse { JSONArray() }
+                spaces.put(jo("id" to it.getString(0), "name" to it.getString(1), "ids" to ids))
+            }
+        }
+        return jo("type" to "sources", "docs" to docs, "spaces" to spaces, "message" to message, "select" to selectedDocId)
+    }
+
+    fun readPassage(docId: String, location: String): JSONObject? {
+        val sql = "SELECT d.id,d.name,d.kind,d.ref_id,p.location,p.body,COALESCE(m.page_id,''),COALESCE(m.page_index,-1) " +
+            "FROM passages p JOIN docs d ON d.id=p.doc " +
+            "LEFT JOIN passage_meta m ON m.doc=p.doc AND m.location=p.location " +
+            "WHERE p.doc=? AND p.location=? LIMIT 1"
+        return readableDatabase.rawQuery(sql, arrayOf(docId, location)).use { c ->
+            if (!c.moveToFirst()) null
+            else jo(
+                "docId" to c.getString(0),
+                "name" to c.getString(1),
+                "kind" to (c.getString(2) ?: "file"),
+                "noteId" to (c.getString(3) ?: ""),
+                "location" to c.getString(4),
+                "text" to c.getString(5),
+                "pageId" to c.getString(6),
+                "pageIndex" to c.getInt(7),
+            )
+        }
     }
 
     fun search(ids: List<String>, query: String, overview: Boolean): JSONArray {
         require(ids.size in 1..12)
-        val skip = setOf("如何","什么","这个","一下","请问","怎么","为什","解释","根据","资料","课件","的是","哪些")
+        val skip = setOf("如何","什么","这个","一下","请问","怎么","为什","解释","根据","资料","课件","的是","哪些","帮我","整理","一下","可以")
         val keys = terms(query.take(500)).filter { it !in skip }
             .filter { it.length > 1 || query.trim().length == 1 || it.first().code < 128 }.take(48).toList()
         val results = JSONArray()
@@ -172,30 +303,106 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         val match = if (overview) "" else " AND p.terms MATCH ?"
         val args = if (overview) ids else ids + keys.joinToString(" OR ") { "\"$it\"" }
         val marks = ids.joinToString(",") { "?" }
-        val sql = "SELECT d.id,d.name,p.location,p.body FROM passages p JOIN docs d ON d.id=p.doc " +
-            "WHERE d.id IN ($marks)$match ORDER BY p.rowid"
-        val groups = linkedMapOf<String,MutableList<Pair<Int,JSONObject>>>()
-        readableDatabase.rawQuery(sql,args.toTypedArray()).use { c ->
+        // Keep hit masks, not the bodies of up to 12 large documents, in the ranking pass.
+        data class Hit(val doc: String, val location: String, val mask: Long, val bonus: Double)
+        val groups = linkedMapOf<String, MutableList<Hit>>()
+        val df = IntArray(keys.size)
+        val exact = query.trim().take(500).lowercase()
+        var total = 0
+        val columns = if (overview) "p.doc,p.location" else "p.doc,p.location,p.body,m.outline"
+        val sql = "SELECT $columns FROM passages p " +
+            (if (overview) "" else "LEFT JOIN passage_meta m ON m.doc=p.doc AND m.location=p.location ") +
+            "WHERE p.doc IN ($marks)$match ORDER BY p.rowid"
+        readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) {
-                val s = c.getString(3)
-                val low = s.lowercase()
-                val score = if (overview) 1 else keys.sumOf { if (it in low) it.length else 0 } +
-                    if (query.trim().lowercase() in low) 100 else 0
-                if (score > 0) groups.getOrPut(c.getString(0)) { mutableListOf() }.add(score to
-                    jo("name" to c.getString(1),"location" to c.getString(2),"text" to s))
+                val doc = c.getString(0)
+                val location = c.getString(1)
+                var mask = 0L
+                var bonus = 0.0
+                if (!overview) {
+                    val heading = (location + " " + c.getString(3).orEmpty()).lowercase()
+                    val body = c.getString(2).lowercase()
+                    keys.forEachIndexed { i, key ->
+                        val titleHit = key in heading
+                        if (titleHit || key in body) {
+                            mask = mask or (1L shl i)
+                            df[i]++
+                        }
+                        if (titleHit) bonus += 1.8
+                    }
+                    if (exact.length >= 2 && (exact in body || exact in heading)) bonus += 24.0
+                }
+                groups.getOrPut(doc) { mutableListOf() }.add(Hit(doc, location, mask, bonus))
+                total++
             }
         }
-        val cap = maxOf(6,ids.size)
-        val sorted = groups.values.map { group ->
-            if (!overview) group.sortedByDescending { it.first }
-            else {
-                val n = minOf(group.size, (cap+groups.size-1)/groups.size)
-                List(n) { group[it*(group.size-1)/maxOf(1,n-1)] }
+        if (total == 0) return results
+        val weights = DoubleArray(keys.size) { i ->
+            ln(1.0 + (total + 1.0) / (df[i] + 1.0)) * (1.0 + .35 * keys[i].length)
+        }
+        val cap = maxOf(6, ids.size)
+        val ranked = groups.values.map { group ->
+            if (overview) {
+                val n = minOf(group.size, (cap + groups.size - 1) / groups.size)
+                List(n) { 1.0 to group[it * (group.size - 1) / maxOf(1, n - 1)] }
+            } else group.map { hit ->
+                var score = hit.bonus
+                for (i in weights.indices) if ((hit.mask and (1L shl i)) != 0L) score += weights[i]
+                score to hit
+            }.sortedByDescending { it.first }.take(cap)
+        }
+        for (i in 0 until cap) {
+            for ((_, hit) in ranked.mapNotNull { it.getOrNull(i) }.sortedByDescending { it.first }) {
+                readPassage(hit.doc, hit.location)?.let { results.put(it) }
+                if (results.length() >= cap) return results
             }
         }
-        for (i in 0 until cap) for ((_,row) in sorted.mapNotNull { it.getOrNull(i) }.sortedByDescending { it.first })
-            if (results.length() < cap) results.put(row)
         return results
+    }
+
+    // Read on learningIO. Cards remain the single source of truth, including after deletion.
+    override fun memories(limit:Int,offset:Int):List<ReviewMemory> = buildList {
+        require(limit in 1..100 && offset>=0)
+        readableDatabase.rawQuery("SELECT id,payload,schedule FROM cards ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            arrayOf(limit.toString(),offset.toString())).use { rows ->
+            while(rows.moveToNext()) {
+                val c=JSONObject(rows.getString(1))
+                val tags=c.optString("tags").take(150).split('·',',','，','、').map { it.trim() }
+                    .filter { it.isNotEmpty() }.distinct().take(8)
+                add(ReviewMemory(rows.getString(0),c.optString("problemType").take(80),
+                    c.optString("mistake").take(600),tags,SpacedRepetition.decode(rows.getString(2)),
+                    c.optJSONArray("mistakeTags")?.let { a ->
+                        List(minOf(a.length(),8)) { a.optString(it).take(32) }.filter { it.isNotBlank() }.distinct()
+                    }.orEmpty()))
+            }
+        }
+    }
+
+    /** Native-only. A repeated check updates the explanation but keeps the existing schedule. */
+    override fun archive(report: InkReport, current: InkVersion): String {
+        require(report.canArchive(current))
+        val archive = requireNotNull(report.archive)
+        val q = current.question
+        val key = JSONArray(listOf(q.noteId,q.pageId,q.questionId)).toString()
+        val id = "coach-" + UUID.nameUUIDFromBytes(key.toByteArray())
+        val errors = report.independentErrors
+        val tags = errors.map { it.knowledgeTag }.distinct().joinToString(" · ").take(150)
+        val answer = errors.joinToString("\n\n",prefix = archive.summary + "\n\n") {
+            "第 ${it.box.step} 步 · ${it.shortTip}\n${it.detail}"
+        }
+        val card = jo("question" to report.stem, "answer" to answer, "problemType" to archive.problemType,
+            "tags" to tags, "mistake" to archive.mistakeTags.joinToString(" · "),
+            "mistakeTags" to JSONArray(archive.mistakeTags),
+            "origin" to jo("noteId" to q.noteId,"pageId" to q.pageId,"pageIndex" to -1))
+        val values = arrayOf(report.stem.take(80),"${archive.problemType} · $tags",card.toString(),id)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("INSERT OR IGNORE INTO cards(title,tags,payload,id,schedule) VALUES(?,?,?,?,'')",values)
+            db.execSQL("UPDATE cards SET title=?,tags=?,payload=? WHERE id=?",values)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return id
     }
 
     fun handle(d: JSONObject): JSONObject {
@@ -207,10 +414,47 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                 db.beginTransaction()
                 try {
                     db.delete("passages", "doc=?", arrayOf(id))
+                    db.delete("passage_meta", "doc=?", arrayOf(id))
                     db.delete("docs", "id=?", arrayOf(id))
+                    for (space in sources().getJSONArray("spaces").items()) {
+                        val ids = space.getJSONArray("ids")
+                        val rest = (0 until ids.length()).map { ids.getString(it) }.filterNot { it == id }
+                        if (rest.size != ids.length()) db.execSQL("UPDATE spaces SET doc_ids=? WHERE id=?",
+                            arrayOf(JSONArray(rest).toString(), space.getString("id")))
+                    }
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }
                 return sources("资料已从本机移除")
+            }
+            "saveSpace" -> {
+                val name = d.getString("name").trim().take(48)
+                require(name.isNotBlank())
+                val arr = d.getJSONArray("ids")
+                require(arr.length() in 1..12)
+                val allowed = sources().getJSONArray("docs").items().map { it.getString("id") }.toSet()
+                val selection = (0 until arr.length()).map { arr.getString(it) }.distinct()
+                require(selection.all { it in allowed })
+                val ids = JSONArray(selection)
+                val sid = id.ifBlank { UUID.randomUUID().toString() }
+                db.execSQL("INSERT OR REPLACE INTO spaces(id,name,doc_ids) VALUES(?,?,?)", arrayOf(sid, name, ids.toString()))
+                return sources("已保存课程空间「$name」")
+            }
+            "dropSpace" -> {
+                db.delete("spaces", "id=?", arrayOf(id))
+                return sources("已删除课程空间")
+            }
+            "readPassage", "restorePassages", "jumpPassage" -> {
+                val refs = d.optJSONArray("refs") ?: JSONArray().put(d)
+                require(refs.length() in 1..12)
+                val rows = JSONArray()
+                for (index in 0 until refs.length()) {
+                    val ref = refs.getJSONObject(index)
+                    val row = readPassage(ref.getString("docId"), ref.getString("location"))
+                    if (row == null || row.optString("pageId") != ref.optString("pageId"))
+                        return jo("type" to "libraryError", "text" to "引用已失效，请同步笔记并重新检索")
+                    rows.put(row)
+                }
+                return jo("type" to "passages", "ticket" to d.getString("ticket"), "rows" to rows)
             }
             "retrieve" -> {
                 val ids = d.getJSONArray("ids")
@@ -223,7 +467,9 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                 require(payload.toByteArray().size < 1_800_000)
                 val title = data.getString("question").trim().take(80)
                 require(title.isNotBlank())
-                db.execSQL("INSERT INTO cards VALUES(?,?,?,?,?)", arrayOf(UUID.randomUUID().toString(), title, data.optString("tags").take(150), payload, ""))
+                val labels=listOf(data.optString("problemType").take(80),data.optString("tags").take(150))
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+                db.execSQL("INSERT INTO cards VALUES(?,?,?,?,?)", arrayOf(UUID.randomUUID().toString(), title, labels, payload, ""))
             }
             "dropCard" -> db.delete("cards", "id=?", arrayOf(id))
             "readCard" -> db.rawQuery("SELECT payload FROM cards WHERE id=?", arrayOf(id)).use {

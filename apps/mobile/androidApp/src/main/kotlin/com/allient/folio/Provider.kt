@@ -49,7 +49,8 @@ internal class InkVault(context:Context) {
 }
 
 internal class ModelFailure(val reason:String):IOException()
-internal fun connect(url:String,token:String="",body:String?=null,form:Boolean=false):HttpsURLConnection {
+internal fun connect(url:String,token:String="",body:String?=null,form:Boolean=false,
+                     onOpen:(HttpsURLConnection)->Unit={}):HttpsURLConnection {
     val target=URL(url)
     require(target.protocol=="https" && target.host.isNotBlank() && target.userInfo==null && target.query==null && target.ref==null)
     return (target.openConnection() as HttpsURLConnection).apply {
@@ -59,7 +60,13 @@ internal fun connect(url:String,token:String="",body:String?=null,form:Boolean=f
         if(body!=null){
             doOutput=true; requestMethod="POST"
             setRequestProperty("Content-Type",if(form)"application/x-www-form-urlencoded" else "application/json")
-            outputStream.use { it.write(body.toByteArray()) }
+            try {
+                onOpen(this)
+                outputStream.use { it.write(body.toByteArray()) }
+            } catch (e:Exception) {
+                disconnect()
+                throw e
+            }
         }
     }
 }
@@ -77,7 +84,9 @@ internal fun profileFor(source:String)=jo("source" to source,
     "base" to when(source){"DeepSeek"->"https://api.deepseek.com";"兼容接口"->"";else->publicBase},
     "model" to if(source=="DeepSeek")"deepseek-flash" else "",
     "limit" to 24000,"vision" to (source=="DeepSeek"))
-internal fun JSONObject.publicProfile()=jo("model" to optString("model"),"vision" to optBoolean("vision"),
+internal fun JSONObject.acceptsCoachImages() = optBoolean("vision") &&
+    !(optString("source") == "DeepSeek" && optString("model").trim() == "deepseek-v4-pro")
+internal fun JSONObject.publicProfile()=jo("model" to optString("model"),"vision" to acceptsCoachImages(),
     "ready" to (optString("model").isNotBlank() && (optString("key").isNotBlank()||optString("account").isNotBlank())))
 
 internal interface TeachingProvider {
@@ -100,12 +109,12 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
             val id=it.getString(if(plan)"slug" else "id")
             jo("model" to id,"label" to it.optString("display_name",it.optString("name",id)),
                 "vision" to (it.optJSONArray("input_modalities")?.toString()?.contains("\"image\"")
-                    ?: (source=="DeepSeek" && id=="deepseek-flash")),
+                    ?: (source=="DeepSeek" && id in setOf("deepseek-flash","deepseek-v4-flash","deepseek-v4-flash-vision-exp"))),
                 "levels" to (it.optJSONObject("effort")?.optJSONArray("supported_levels")?:it.optJSONArray("supported_reasoning_levels")),
                 "context" to it.optInt("context_window"))
         }
     }
-    override fun stream(input:JSONObject,delta:(String)->Unit){
+    internal fun requestBody(input:JSONObject):JSONObject {
         val body=jo("stream" to true,"model" to cfg.getString("model"))
         val msgs=JSONArray()
         if(responses)body.put("store",false).put("instructions",input.getString("system"))
@@ -116,6 +125,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
         for(m in history.asReversed()){
             val s=m.getString("content")
             if(s.length>remaining&&selected.isNotEmpty())break
+            if(s.length>remaining && input.optBoolean("inkCoach")) throw CoachFailure(InkError.INPUT_LIMIT)
             if(s.length>remaining)throw ModelFailure("提问超出上下文字符上限")
             remaining-=s.length
             require(m.getString("role") in listOf("user","assistant"))
@@ -131,7 +141,11 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
             m.put("content",JSONArray().put(text).put(img))
         }
         body.put(if(responses)"input" else "messages",msgs)
-        cfg.optString("effort").takeIf{it.isNotBlank()}?.let {
+        if (source=="DeepSeek" && input.optBoolean("studyScan")) {
+            body.put("thinking",jo("type" to "disabled"))
+                .put("response_format",jo("type" to "json_object"))
+                .put("max_tokens",if (input.optBoolean("inkCoach")) 4096 else 1500)
+        } else cfg.optString("effort").takeIf{it.isNotBlank()}?.let {
             if(responses)body.put("reasoning",jo("effort" to it))else body.put("reasoning_effort",it)
         }
         if(cfg.optBoolean("tools") && !input.optBoolean("textOnly")){
@@ -139,46 +153,81 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
                 "parameters" to jo("type" to "object","properties" to jo("spec" to jo("type" to "string")),"required" to JSONArray().put("spec"),"additionalProperties" to false))
             body.put("tools",JSONArray().put(if(responses)fn.put("type","function")else jo("type" to "function","function" to fn)))
         }
+        return body
+    }
+    override fun stream(input:JSONObject,delta:(String)->Unit) = stream(input,{},delta)
+
+    internal fun stream(input:JSONObject,dispatch:()->Unit,delta:(String)->Unit){
+        val coach=input.optBoolean("inkCoach")
+        val body=requestBody(input)
+        if(stopped)return
         val token=bearer()
         if(stopped)return
         val url=base+if(responses)"/responses" else "/chat/completions"
-        val http=connect(url,token,body.toString())
-        connection=http
+        val payload = body.toString()
+        val http=connect(url,token,payload,onOpen={
+            connection=it
+            if(stopped)throw IOException("cancelled")
+            if(coach) {
+                // Never let the HTTP implementation buffer and replay a submitted image.
+                it.setFixedLengthStreamingMode(payload.toByteArray().size)
+                it.connect()
+                dispatch()
+            }
+        })
+        try{
+            if(coach){
+                when (http.responseCode) {
+                    in 200..299 -> Unit
+                    408,504 -> throw CoachFailure(InkError.TIMEOUT)
+                    429,in 500..599 -> throw CoachFailure(InkError.PROVIDER_BUSY)
+                    else -> throw CoachFailure(InkError.PROVIDER_CONFIG)
+                }
+                http.inputStream.bufferedReader().use { reader -> delta(CoachWire.read(reader,responses)) }
+                return
+            }
+            http.ok()
+            http.inputStream.bufferedReader().use { reader -> readEvents(reader,delta) }
+        }finally{http.disconnect();connection=null}
+    }
+
+    internal fun readEvents(reader:java.io.BufferedReader,delta:(String)->Unit) {
         val calls=mutableMapOf<Int,StringBuilder>()
         var total=0
         var done=false
-        try{
-            http.ok()
-            http.inputStream.bufferedReader().use { reader->
-                while(!stopped){
-                    val line=reader.readLine()?:break
-                    if(!line.startsWith("data:"))continue
-                    val data=line.substring(5).trim()
-                    if(data=="[DONE]"){done=!responses;break}
-                    if(data.isEmpty())continue
-                    total+=data.length
-                    if(total>4_000_000)throw ModelFailure("响应过长，已停止")
-                    val event=JSONObject(data)
-                    if(event.has("error"))throw ModelFailure("服务端返回错误")
-                    if(responses)when(event.optString("type")){
-                        "response.output_text.delta","response.refusal.delta"->delta(event.getString("delta"))
-                        "response.function_call_arguments.delta"->calls.getOrPut(event.optInt("output_index")){StringBuilder()}.append(event.getString("delta"))
-                        "response.completed"->{done=true;break}
-                        "response.incomplete","response.failed","error"->throw ModelFailure("生成未完成，请重试")
-                    } else {
-                        val choice=event.optJSONArray("choices")?.optJSONObject(0)?:continue
-                        val part=choice.optJSONObject("delta")?:continue
-                        if(!part.isNull("content"))delta(part.getString("content"))
-                        part.optJSONArray("tool_calls")?.items()?.forEach { call->
-                            val fn=call.getJSONObject("function")
-                            calls.getOrPut(call.optInt("index")){StringBuilder()}.append(fn.optString("arguments"))
-                        }
-                    }
+        while(!stopped){
+            val line=reader.readLine()?:break
+            if(!line.startsWith("data:"))continue
+            val data=line.substring(5).trim()
+            if(data=="[DONE]"){done=!responses;break}
+            if(data.isEmpty())continue
+            total+=data.length
+            if(total>4_000_000)throw ModelFailure("响应过长，已停止")
+            val event=JSONObject(data)
+            if(event.has("error"))throw ModelFailure("服务端返回错误")
+            if(responses)when(event.optString("type")){
+                "response.output_text.delta","response.refusal.delta"->delta(event.getString("delta"))
+                "response.function_call_arguments.delta"->calls.getOrPut(event.optInt("output_index")){StringBuilder()}.append(event.getString("delta"))
+                "response.completed"->{done=true;break}
+                "response.incomplete","response.failed","error"->throw ModelFailure("生成未完成，请重试")
+            } else {
+                val choice=event.optJSONArray("choices")?.optJSONObject(0)?:continue
+                val part=choice.optJSONObject("delta")
+                if(part!=null&&!part.isNull("content"))delta(part.getString("content"))
+                part?.optJSONArray("tool_calls")?.items()?.forEach { call->
+                    val fn=call.getJSONObject("function")
+                    calls.getOrPut(call.optInt("index")){StringBuilder()}.append(fn.optString("arguments"))
+                }
+                // Some compatible endpoints keep the connection open after the final choice.
+                when(choice.optString("finish_reason")) {
+                    "stop","tool_calls"->{done=true;break}
+                    "length"->throw ModelFailure("模型输出达到长度限制，请减少本次内容后重试")
+                    "content_filter"->throw ModelFailure("模型未能返回完整内容")
                 }
             }
-            if(!done&&!stopped)throw ModelFailure("流意外中断")
-            calls.values.forEach { delta("\n"+fence+"widget\n"+JSONObject(it.toString()).getString("spec")+"\n"+fence+"\n") }
-        }finally{http.disconnect();connection=null}
+        }
+        if(!done&&!stopped)throw ModelFailure("流意外中断")
+        calls.values.forEach { delta("\n"+fence+"widget\n"+JSONObject(it.toString()).getString("spec")+"\n"+fence+"\n") }
     }
     private val fence=96.toChar().toString().repeat(3)
 }

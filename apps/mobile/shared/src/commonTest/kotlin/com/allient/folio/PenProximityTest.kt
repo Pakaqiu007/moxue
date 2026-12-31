@@ -31,4 +31,32 @@ class PenProximityTest {
         assertTrue(pen.near(1_000L + PenProximity.CONTACT_GRACE_WITH_HOVER_MS - 1))
         assertFalse(pen.near(1_000L + PenProximity.CONTACT_GRACE_WITH_HOVER_MS))
     }
+
+    @Test
+    fun activeHoverBlocksNavigationUntilHoverExitOrGraceExpires() {
+        val pen = PenProximity()
+        assertFalse(pen.hovering(1_000L))
+        pen.touched(1_000L)
+        // Clean pen contact without hover does not block immediate post-pen-up navigation.
+        assertFalse(pen.hovering(1_040L))
+        pen.hovered(1_100L)
+        assertTrue(pen.hovering(1_100L + PenProximity.HOVER_GRACE_MS - 1))
+        assertFalse(pen.hovering(1_100L + PenProximity.HOVER_GRACE_MS))
+        pen.hovered(1_500L)
+        assertTrue(pen.hovering(1_550L))
+        pen.hoverExited(1_560L)
+        assertFalse(pen.hovering(1_570L))
+    }
+
+    @Test
+    fun contactClearsStaleHoverActiveEvenWithoutHoverExit() {
+        val pen = PenProximity()
+        pen.hovered(1_000L)
+        assertTrue(pen.hovering(1_050L))
+        pen.touched(1_060L)
+        // Even if the digitizer omits ACTION_HOVER_EXIT on fast lift, post-pen-up navigation is not blocked.
+        assertFalse(pen.hovering(1_100L))
+        // Finger-writing palm guard remains active during the contact grace window.
+        assertTrue(pen.near(1_100L))
+    }
 }

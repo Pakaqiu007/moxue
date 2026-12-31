@@ -1,6 +1,7 @@
 <resources>
-    <!-- What Android draws before Compose does (window, launch screen, system pickers). The same values as Background, Sidebar and Sage in FolioColors (dark). -->
+    <!-- What Android draws before Compose does (window, launch screen, system pickers). -->
     <color name="folio_window">#14201D</color>
-    <color name="folio_splash">#0F1715</color>
+    <!-- Matte warm charcoal matching MoXue ("墨框视界") brand launch icon. -->
+    <color name="folio_splash">#16171A</color>
     <color name="folio_sage">#4F9A86</color>
 </resources>

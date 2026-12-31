@@ -24,9 +24,13 @@ kotlin {
     }
 }
 dependencies {
+    testImplementation(libs.junit)
+    implementation("com.google.code.gson:gson:2.15.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(project(":link"))
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // Bundled Chinese script support for offline course page OCR.
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     // Handwriting to text (lasso → Convert to text). Language models download on first use.
     implementation("com.google.mlkit:digital-ink-recognition:19.0.0")
     // On-device: tells which language a converted text is in, so the matching handwriting model reads it.
@@ -102,8 +106,8 @@ android {
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         // fastlane passes -PversionCode (next code on Play) and -PversionName.
-        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 75
-        versionName = (findProperty("versionName") as String?) ?: "1.0.75"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 81
+        versionName = (findProperty("versionName") as String?) ?: "1.0.81"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     packaging {

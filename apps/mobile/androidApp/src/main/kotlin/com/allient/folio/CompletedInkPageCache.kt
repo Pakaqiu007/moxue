@@ -29,14 +29,25 @@ internal class CompletedInkPageCache {
     // On a big infinite canvas only this window around the view is recorded, so a zoom or a pan costs what is near the view.
     private var window: android.graphics.RectF? = null
 
+    private fun hasInvalidDisplayList(): Boolean {
+        for (i in commands.indices) {
+            val node = commands[i]
+            if (node != null && !node.hasDisplayList()) return true
+        }
+        for (i in layers.indices) {
+            val node = layers[i]
+            if (node != null && !node.hasDisplayList()) return true
+        }
+        return false
+    }
+
     fun draw(canvas: Canvas, page: NotebookPage, contentRevision: Long, w: Int, h: Int, scale: Float,
              images: Map<String, Bitmap>, filesDir: File, ink: JetpackInkEngine, activeLayerId: String,
              live: (Canvas) -> Unit, unbounded: Boolean = false, visible: android.graphics.RectF? = null) {
         // While a pinch is on, the view is not given: the window stays and the picture is only scaled.
         val culling = unbounded && page.strokes.size >= CULL_MIN_STROKES && (visible != null || window != null)
         val nextWindow = if (!culling) null else if (visible != null) recordingWindow(visible, window) else window
-        if (nextWindow != window || revision != contentRevision || width != w || height != h || zoom != scale || blocks.values.any { !it.node.hasDisplayList() } ||
-            layers.any { it != null && !it.hasDisplayList() }) {
+        if (nextWindow != window || revision != contentRevision || width != w || height != h || zoom != scale || hasInvalidDisplayList()) {
             // A render node clips to its bounds, so on the infinite canvas they cover all content, not just the first sheet.
             val nextExtent = if (!unbounded) android.graphics.Rect(0, 0, w, h) else worldContentBounds(page).let { b ->
                 val pad = w * .05f
@@ -72,6 +83,14 @@ internal class CompletedInkPageCache {
             record("paper", page.template to page.paperColor) { target ->
                 NotebookRenderer.drawPage(target, page.copy(layers = emptyList(), strokes = emptyList(), texts = emptyList(), images = emptyList(), blocks = emptyList()), w, h, filesDir, allowImageDecode = false)
             }
+            // HWUI can quantize subpixel Ink outlines to isolated opaque pixels.
+            // For thin pens at low zoom use the antialiased centreline in this cache only.
+            fun drawPen(target: Canvas, stroke: InkStroke) {
+                if (scale < .7f && stroke.brush == "Pen" && stroke.width * w * scale / 600f < 1.6f &&
+                    JetpackInkEngine.current(stroke.engine)) {
+                    SimpleInk.draw(target, stroke, w.toFloat(), h.toFloat(), scale)
+                } else NotebookRenderer.drawStroke(target, stroke, w.toFloat(), h.toFloat(), ink, scale)
+            }
             for (layer in page.layers) {
                 if (!layer.visible) continue
                 // Objects under the ink, back to front (see PageOrder).
@@ -89,7 +108,7 @@ internal class CompletedInkPageCache {
                 layerStrokes.chunked(32).forEachIndexed { index, strokes ->
                     if (window == null) {
                         record("${layer.id}/ink/$index", strokes) { target ->
-                            for (stroke in strokes) NotebookRenderer.drawStroke(target, stroke, w.toFloat(), h.toFloat(), ink, scale)
+                            for (stroke in strokes) drawPen(target, stroke)
                         }
                     } else {
                         // Only the ink in the window, and ink too small to see is left out or drawn simply: nothing else is worth the time.
@@ -97,7 +116,7 @@ internal class CompletedInkPageCache {
                         if (near.isNotEmpty()) record("${layer.id}/ink/$index", Triple(near, extent, cutoff)) { target ->
                             for (stroke in near) {
                                 if (strokeScreenSize(stroke, w.toFloat(), h.toFloat(), scale) < cutoff) SimpleInk.draw(target, stroke, w.toFloat(), h.toFloat(), scale)
-                                else NotebookRenderer.drawStroke(target, stroke, w.toFloat(), h.toFloat(), ink, scale)
+                                else drawPen(target, stroke)
                             }
                         }
                     }

@@ -3,7 +3,12 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'">
 <title>墨学 · 交互课堂</title><style>/*css*/</style></head>
 <body><header><button id="history">会话</button><b id="name">墨学</b><button id="add">＋ 新建</button><button id="settings">模型</button></header>
-<main></main><div id="shade" hidden></div><aside hidden aria-label="历史会话"></aside>
-<footer><div class="bar learning"><button id="sources">课程资料</button><button id="deck">错题卡</button></div><div id="preview"></div><div id="composer"><textarea rows="2" placeholder="输入问题，或从笔记圈题…" maxlength="16000"></textarea><div class="bar"><button id="attach">＋ 附件</button><select id="style" aria-label="讲解方式"><option value="auto">按需配图</option><option value="text">纯文字</option><option value="demo">动态演示</option><option value="socratic">苏格拉底引导</option></select><small id="model"></small><button id="send">发送 ↑</button></div></div><small id="tips">只发送问题、当前对话上下文和已选附件</small></footer>
+<nav id="hub" class="nlm-nav" aria-label="功能切换"><div class="nlm-seg"><button id="tab-sources" data-tab="sources">来源</button><button id="tab-chat" data-tab="chat" class="active">对话</button><button id="tab-studio" data-tab="studio">Studio</button><button id="tab-deck" data-tab="deck">错题集</button></div></nav>
+<main id="pane-chat"></main>
+<section id="pane-sources" class="hub-pane" hidden></section>
+<section id="pane-studio" class="hub-pane" hidden></section>
+<section id="pane-deck" class="hub-pane" hidden></section>
+<div id="shade" hidden></div><aside hidden aria-label="历史会话"></aside>
+<footer><div class="bar learning" id="pinbar" hidden></div><div id="preview"></div><div id="composer"><textarea rows="2" placeholder="提问或创建，也可从笔记圈题…" maxlength="16000"></textarea><div class="bar"><button id="attach">＋ 附件</button><select id="style" aria-label="讲解方式"><option value="auto">按需配图</option><option value="text">纯文字</option><option value="demo">动态演示</option><option value="socratic">苏格拉底引导</option></select><small id="model"></small><button id="send">发送 ↑</button></div></div><small id="tips">只发送问题、当前对话上下文和已选附件</small></footer>
 <dialog><h3></h3><textarea rows="6"></textarea><div class="bar"><button>取消</button><button>确认</button></div></dialog>
 <script>/*bundle*/</script></body></html>

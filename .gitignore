@@ -76,11 +76,13 @@ __pycache__/
 # Firebase config for the maintainer's project (not a secret, but forks must use their own)
 apps/mobile/androidApp/google-services.json
 
-
 # Local agent skill registry (regenerated on every session)
 .atl/
 apps/mobile/iosApp/iosApp/GoogleService-Info.plist
 
+# Local worktrees, isolated pilot repo, scratch outputs, and release artifacts (never commit)
+xnotes-pilot/
 .work/
-node_modules/
-
+/dist/
+/Moxue-source.zip
+/coach-*.png

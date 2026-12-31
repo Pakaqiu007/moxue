@@ -12,14 +12,21 @@ class PenProximity {
     private var lastContact = Long.MIN_VALUE / 2
     private var lastHover = Long.MIN_VALUE / 2
     private var reportsHover = false
+    private var hoverActive = false
 
-    /** The pen touches the screen at [time] (event time, ms). */
-    fun touched(time: Long) { lastContact = time }
+    /** The pen touches the screen at [time] (event time, ms). Clears stale hoverActive until a fresh hover arrives. */
+    fun touched(time: Long) { lastContact = time; hoverActive = false }
 
-    /** The pen hovers (enters, moves or leaves hover range) at [time]. */
-    fun hovered(time: Long) { lastHover = time; reportsHover = true }
+    /** The pen hovers (enters or moves within hover range) at [time]. */
+    fun hovered(time: Long) { lastHover = time; reportsHover = true; hoverActive = true }
 
-    /** True when a finger going down at [time] should be ignored as a palm. */
+    /** The pen left hover range at [time]: clear active hover immediately without extending the grace tail. */
+    fun hoverExited(time: Long) { hoverActive = false; reportsHover = true }
+
+    /** True while the pen is actively hovering near the glass (blocks palms from writing, scrolling, or pinching). */
+    fun hovering(time: Long): Boolean = hoverActive && time - lastHover < HOVER_GRACE_MS
+
+    /** True when a finger going down at [time] should be ignored as a palm for finger-writing. */
     fun near(time: Long): Boolean =
         time - lastHover < HOVER_GRACE_MS || time - lastContact < if (reportsHover) CONTACT_GRACE_WITH_HOVER_MS else CONTACT_GRACE_MS
 

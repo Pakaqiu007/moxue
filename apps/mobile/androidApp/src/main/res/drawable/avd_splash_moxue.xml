@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ hardware RenderThread animated splash icon ("墨框视界", 400ms silky 120Hz motion):
+     - Smooth overlapping curves using fast_out_slow_in throughout (zero linear segments).
+     - Warm paper-ivory calligraphic S-stroke glides bottom-left -> top-right (0..320ms).
+     - Top-left ivory & bottom-right vermilion viewfinder brackets gently settle inward by 6dp
+       with fluid overlapping timing (70..380ms and 100..400ms).
+     All vertices remain strictly inside Android 12+ SplashScreen's 160dp safe circle. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="288dp"
+            android:height="288dp"
+            android:viewportWidth="288"
+            android:viewportHeight="288">
+            <group android:name="s_stroke_group">
+                <clip-path
+                    android:pathData="M92.64,177.60 C111.36,177.12 118.08,163.68 130.80,144.00 C144.48,122.88 151.68,98.40 177.12,96.96 L195.36,110.40 C176.64,110.88 169.92,124.32 157.20,144.00 C143.52,165.12 136.32,189.60 110.88,191.04 Z" />
+                <path
+                    android:name="s_stroke_reveal"
+                    android:pathData="M82.0,191.0 C118.0,185.0 128.0,166.0 144.0,144.0 C160.0,122.0 170.0,103.0 206.0,97.0"
+                    android:strokeColor="#FFF4F1EA"
+                    android:strokeLineCap="butt"
+                    android:strokeWidth="52"
+                    android:trimPathEnd="0" />
+            </group>
+            <group
+                android:name="bracket_tl"
+                android:translateX="-6"
+                android:translateY="-6">
+                <path
+                    android:name="bracket_tl_path"
+                    android:fillAlpha="0"
+                    android:fillColor="#FFF4F1EA"
+                    android:pathData="M91.68,91.68 L136.80,91.68 L136.80,99.36 L99.36,99.36 L99.36,136.80 L91.68,136.80 Z" />
+            </group>
+            <group
+                android:name="bracket_br"
+                android:translateX="6"
+                android:translateY="6">
+                <path
+                    android:name="bracket_br_path"
+                    android:fillAlpha="0"
+                    android:fillColor="#FFE04F2E"
+                    android:pathData="M196.32,196.32 L151.20,196.32 L151.20,188.64 L188.64,188.64 L188.64,151.20 L196.32,151.20 Z" />
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <target android:name="s_stroke_reveal">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="320"
+                android:interpolator="@android:interpolator/fast_out_slow_in"
+                android:propertyName="trimPathEnd"
+                android:startOffset="0"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+
+    <target android:name="bracket_tl">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="310"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="translateX"
+                    android:startOffset="70"
+                    android:valueFrom="-6"
+                    android:valueTo="0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="310"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="translateY"
+                    android:startOffset="70"
+                    android:valueFrom="-6"
+                    android:valueTo="0"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="bracket_tl_path">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="270"
+                android:interpolator="@android:interpolator/fast_out_slow_in"
+                android:propertyName="fillAlpha"
+                android:startOffset="70"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+
+    <target android:name="bracket_br">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="300"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="translateX"
+                    android:startOffset="100"
+                    android:valueFrom="6"
+                    android:valueTo="0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="300"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="translateY"
+                    android:startOffset="100"
+                    android:valueFrom="6"
+                    android:valueTo="0"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="bracket_br_path">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="270"
+                android:interpolator="@android:interpolator/fast_out_slow_in"
+                android:propertyName="fillAlpha"
+                android:startOffset="100"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+</animated-vector>

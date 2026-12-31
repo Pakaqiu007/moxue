@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static MoXue ("墨框视界") splash icon sized for Android 12+ 288dp canvas / 160dp safe circle
+     (all vertices strictly within r <= 74.0dp < 80.0dp). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Top-left optical viewfinder bracket (warm paper-ivory) -->
+    <path
+        android:fillColor="#FFF4F1EA"
+        android:pathData="M91.68,91.68 L136.80,91.68 L136.80,99.36 L99.36,99.36 L99.36,136.80 L91.68,136.80 Z" />
+    <!-- Bottom-right optical viewfinder bracket (vermilion-orange) -->
+    <path
+        android:fillColor="#FFE04F2E"
+        android:pathData="M196.32,196.32 L151.20,196.32 L151.20,188.64 L188.64,188.64 L188.64,151.20 L196.32,151.20 Z" />
+    <!-- Diagonal calligraphic S-stroke with chiseled brush ends (warm paper-ivory) -->
+    <path
+        android:fillColor="#FFF4F1EA"
+        android:pathData="M92.64,177.60 C111.36,177.12 118.08,163.68 130.80,144.00 C144.48,122.88 151.68,98.40 177.12,96.96 L195.36,110.40 C176.64,110.88 169.92,124.32 157.20,144.00 C143.52,165.12 136.32,189.60 110.88,191.04 Z" />
+</vector>

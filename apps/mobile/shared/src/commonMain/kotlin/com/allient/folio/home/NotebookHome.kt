@@ -142,6 +142,7 @@ fun NotebookHome(
     boards: List<HomeBoard> = emptyList(),
     boardPreview: @Composable (String, Modifier) -> Unit = { _, _ -> },
     onOpenBoard: ((String) -> Unit)? = null,
+    onAiClassroom: (() -> Unit)? = null,
     onNewBoard: (String) -> Unit = {},
     onRenameBoard: (String, String) -> Unit = { _, _ -> },
     onDeleteBoard: (String) -> Unit = {},
@@ -402,10 +403,11 @@ fun NotebookHome(
                             })
                             HomeIconButton(Symbol.Trash, stringResource(Res.string.home_delete_selected), false, { if (selected.isNotEmpty()) bulkDelete = true }, tag = "delete-selected")
                         } else {
-                            val tabs = (if (onOpenBoard != null) segments + ("boards" to Res.string.home_segment_live) else segments).map { (id, label) -> id to stringResource(label) }
-                            // Five tabs need the compact padding below ~760 dp, or the pill runs into the search button.
-                            val tightTabs = compactBar || (tabs.size > 4 && screenWidth < 760.dp)
-                            val pill: @Composable (Modifier) -> Unit = { modifier -> SegmentPill(tabs, segment, tightTabs, { segment = it; notice = null }, modifier) }
+                            val baseTabs = (if (onOpenBoard != null) segments + ("boards" to Res.string.home_segment_live) else segments).map { (id, label) -> id to stringResource(label) }
+                            val tabs = if (onAiClassroom != null) baseTabs + ("ai" to "AI 课堂") else baseTabs
+                            // Keep compact padding when 5+ tabs could otherwise crowd the search button.
+                            val tightTabs = compactBar || (tabs.size > 4 && screenWidth < 860.dp)
+                            val pill: @Composable (Modifier) -> Unit = { modifier -> SegmentPill(tabs, segment, tightTabs, { if (it == "ai") onAiClassroom?.invoke() else { segment = it; notice = null } }, modifier) }
                             Box(Modifier.fillMaxWidth().height(68.dp).padding(horizontal = 8.dp)) {
                                 Box(Modifier.align(Alignment.CenterStart)) { HomeIconButton(Symbol.Sidebar, stringResource(Res.string.home_toggle_sidebar), wide && sidebarPinned, { if (wide) sidebarPinned = !sidebarPinned else drawerOpen = true }, tag = "toggle-sidebar") }
                                 if (!compactBar) pill(Modifier.align(Alignment.Center))

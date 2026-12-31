@@ -1,7 +1,7 @@
 <resources>
     <style name="FolioTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">@color/folio_sage</item>
-        <item name="android:windowBackground">@color/folio_window</item>
+        <item name="android:windowBackground">@drawable/launch_screen_moxue</item>
     </style>
     <!-- The system's date and time pickers, in Folio's theme (CardEditor). -->
     <style name="FolioPickerLight" parent="@android:style/Theme.Material.Light.Dialog">

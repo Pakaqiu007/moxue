@@ -20,7 +20,6 @@ class InterfaceColourTest {
         "WhatsNewArt.kt" to Int.MAX_VALUE, // its illustration, the same in both themes
         "CoverTools.kt" to Int.MAX_VALUE, "CoverArtFields.kt" to Int.MAX_VALUE, "CoverArtProfessions.kt" to Int.MAX_VALUE, "CoverArtScience.kt" to Int.MAX_VALUE,
         "CoverArt.kt" to Int.MAX_VALUE, // the notebook covers, the same in both themes
-        "FolioLoading.kt" to 2, // the pen that paints the mark
         "HomeModels.kt" to 8, // the accent presets
         "FolderEditorDialog.kt" to 7, // the folder colours and drawing
         "PaperTemplatePreview.kt" to 3, "NotebookHome.kt" to 4, // small drawings of a page

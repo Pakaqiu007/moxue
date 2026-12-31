@@ -393,6 +393,7 @@
     <string name="pen_button_primary_away">Primary button (Bluetooth pen)</string>
     <string name="pen_f21_double">Double press (OPPO Pencil 2)</string>
     <string name="pen_action_question">AI capture (notebook)</string>
+    <string name="pen_action_coach_hint">Canvas coach hint (notebook)</string>
     <string name="pen_f21_hint">For F21 pens, the primary Bluetooth button sets the single press. Enabling double press delays a single press by 350 ms.</string>
     <string name="pen_button_secondary_away">Secondary button (Bluetooth pen)</string>
     <string name="pen_button_long_away">Long press (Bluetooth pen)</string>
@@ -562,4 +563,8 @@
     <string name="editor_drawing_scale">Drawing scale</string>
     <string name="editor_drawing_scale_detail">%1$s · dimension lines show real lengths</string>
     <string name="editor_drawing_scale_help">The page\'s short side counts as 210 mm (A4). Draw a Dimension line (Shapes → Measure) and it writes its length at this scale.</string>
+    <string name="editor_coach_pasted">Pasted answer onto page (undoable)</string>
+    <string name="editor_coach_inserted">Inserted diagram onto page (undoable)</string>
+    <string name="editor_coach_layer_locked">Switch to a visible, unlocked layer first.</string>
+    <string name="editor_coach_diagram_save_failed">Could not save diagram image.</string>
 </resources>

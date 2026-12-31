@@ -4,6 +4,7 @@ package com.allient.folio
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import android.os.Bundle
 import android.net.Uri
@@ -350,6 +351,9 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
     // The mark finishes writing itself even when the library is ready sooner (issue #16), then fades out over it; a touch skips it.
     var openingDone by remember { mutableStateOf(!animateLoading) }
     val classroom = remember { StudyPanel(home = true) }
+    var classroomStudio by rememberSaveable { mutableStateOf(false) }
+    var classroomCardId by rememberSaveable { mutableStateOf("") }
+    var pendingPractice by remember { mutableStateOf<PendingPracticeInsert?>(null) }
     FolioTheme(homePreferences) {
         Surface(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).semantics { testTagsAsResourceId = true }, color = FolioColors.Background) {
             when {
@@ -387,9 +391,33 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
                         onRestoreVersion = { id -> repository.importLibraryDocument(Uri.parse(id)) },
                     )
                 }
-                current == null && classroom.mode != 0 -> StudyRoom(classroom)
+                current == null && classroom.mode != 0 -> StudyRoom(classroom, repo = repository, onOpenCard = { classroomCardId = it }, onPracticeInNote = { req ->
+                    val existing = req.targetNoteId.takeIf { it.isNotEmpty() }?.let { id ->
+                        repository.notebooks.firstOrNull { it.id == id && it.deletedAt == 0L }
+                    }
+                    val targetBook = existing ?: Notebook(
+                        title = "AI 变式练习 · " + req.topic.take(12),
+                        pages = listOf(NotebookPage()),
+                    ).also { repository.saveNotes(listOf(it) + repository.notebooks) }
+                    val targetPage = req.targetPageId.takeIf { pid -> targetBook.pages.any { it.id == pid } }
+                        ?: targetBook.lastViewedPageId?.takeIf { pid -> targetBook.pages.any { it.id == pid } }
+                        ?: targetBook.pages.first().id
+                    repository.saveNotes(repository.notebooks.map {
+                        if (it.id == targetBook.id) it.copy(lastViewedPageId = targetPage) else it
+                    })
+                    pendingPractice = req.copy(targetNoteId = targetBook.id, targetPageId = targetPage)
+                    classroom.mode = 0
+                    classroomStudio = true
+                    openNotebookId = targetBook.id
+                }, jump = { book, target ->
+                    if (target.isNotEmpty()) repository.saveNotes(repository.notebooks.map {
+                        if (it.id == book.id) it.copy(lastViewedPageId = target) else it
+                    })
+                    classroom.mode = 0
+                    classroomStudio = true
+                    openNotebookId = book.id
+                })
                 current == null -> libraryStateHolder.SaveableStateProvider("library") { Column(Modifier.fillMaxSize()) {
-                    TextButton({ classroom.show() }, Modifier.align(Alignment.End).padding(horizontal = 12.dp)) { Text("✧  AI 课堂") }
                     if (backupReminder) {
                         Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).testTag("backup-reminder"), shape = RoundedCornerShape(16.dp), color = FolioColors.WarningContainer) {
                             Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -514,9 +542,12 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
                         isSaving = repository.isSaving,
                         onImport = { importDocument.launch(arrayOf("*/*")) },
                         onOpen = { id ->
+                            classroomStudio = false
+                            classroomCardId = ""
                             repository.markOpened(id)
                             openNotebookId = id
                         },
+                        onAiClassroom = { classroom.show() },
                         onCreate = { name, template, folder, infiniteCanvas, paperColor, pageAspect, cover, done ->
                             val aspect = if (infiniteCanvas || pageAspect !in WIDE_PAGE_ASPECT_RANGE) 0f else pageAspect
                             fun create(first: NotebookPage, ownCover: String) {
@@ -593,7 +624,14 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
                   androidx.compose.runtime.CompositionLocalProvider(LocalShareNote provides { browserShare.show(current.id) }) { NotebookEditor(
                     notebook = current,
                     repository = repository,
-                    onBack = { openNotebookId = null },
+                    onBack = {
+                        openNotebookId = null
+                        classroomCardId = ""
+                        if (classroomStudio) {
+                            classroomStudio = false
+                            classroom.show()
+                        }
+                    },
                     onNavigateNotebook = { id, pageId ->
                         repository.notebooks.firstOrNull { it.id == id && it.deletedAt == 0L }?.let { target ->
                             repository.markOpened(id, pageId)
@@ -603,13 +641,42 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
                     onNotebookChange = { changed -> repository.saveNotes(repository.notebooks.map { if (it.id == changed.id) (if (shown.id == it.id) changed.keepingChangesSince(shown, it) else changed) else it }) },
                     saveError = repository.saveError,
                     startInFocusMode = homePreferences.startFullscreen,
+                    startStudio = classroomStudio,
+                    initialCardId = classroomCardId,
+                    initialPractice = pendingPractice,
+                    onConsumePractice = { pendingPractice = null },
                 ) } }
             }
-            androidx.compose.animation.AnimatedVisibility(repository.loading || !openingDone, enter = androidx.compose.animation.EnterTransition.None,
-                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300))) {
-                FolioLoading(stringResource(R.string.main_opening),
-                    Modifier.pointerInput(Unit) { awaitPointerEventScope { awaitFirstDown(requireUnconsumed = false); openingDone = true } },
-                    animated = animateLoading, onFinished = { openingDone = true })
+            val splashReady = !repository.loading && openingDone
+            val splashExit = remember { androidx.compose.animation.core.Animatable(if (splashReady) 1f else 0f) }
+            LaunchedEffect(splashReady) {
+                if (splashReady) {
+                    splashExit.animateTo(
+                        targetValue = 1f,
+                        animationSpec = androidx.compose.animation.core.tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    )
+                } else {
+                    splashExit.snapTo(0f)
+                }
+            }
+            if (splashExit.value < 1f) {
+                FolioLoading(
+                    stringResource(R.string.main_opening),
+                    Modifier
+                        .graphicsLayer {
+                            val p = splashExit.value
+                            alpha = 1f - p
+                            val s = 1f + 0.04f * p
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .then(
+                            if (splashReady) Modifier
+                            else Modifier.pointerInput(Unit) { awaitPointerEventScope { awaitFirstDown(requireUnconsumed = false); openingDone = true } },
+                        ),
+                    animated = animateLoading,
+                    onFinished = { openingDone = true },
+                )
             }
             if (importing) {
                 Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {

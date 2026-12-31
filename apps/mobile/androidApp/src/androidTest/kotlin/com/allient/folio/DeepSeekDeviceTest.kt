@@ -15,6 +15,44 @@ import java.io.File
  * socket, never a Gradle property, intent extra, file, shell argument or log. */
 @RunWith(AndroidJUnit4::class)
 class DeepSeekDeviceTest {
+    /** A single synthetic request. No model discovery, retries, user material or fallback. */
+    @Test fun scanOnly() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveScan")=="true")
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        check(ctx.packageName=="org.moxue.notes.dev")
+        val cfg=profileFor("DeepSeek")
+        val bitmap=android.graphics.Bitmap.createBitmap(960,480,android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.WHITE)
+        val canvas=android.graphics.Canvas(bitmap)
+        val pen=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize=48f }
+        canvas.drawText("电功率等于电压乘电流",60f,100f,pen)
+        canvas.drawText("欧姆定律：电流等于电压除以电阻",60f,220f,pen)
+        canvas.drawText("电阻单位是欧姆",60f,340f,pen)
+        val jpeg=bitmap.forChat()
+        val targets=locateTargets(jpeg)
+        check(targets.isNotEmpty())
+        LocalServerSocket("moxue.test.deepseek").use { server ->
+            server.accept().use { client ->
+                check(client.peerCredentials.uid in listOf(0,2000))
+                client.soTimeout=8000
+                cfg.put("key",JSONObject(client.inputStream.bufferedReader().readLine()).getString("key"))
+            }
+        }
+        val started=android.os.SystemClock.elapsedRealtime()
+        val boxes=try {
+            kotlinx.coroutines.runBlocking {
+                scanCovers(RemoteTeacher(cfg,InkVault(ctx)),jpeg,java.util.concurrent.atomic.AtomicBoolean(),15000L,targets)
+            }
+        } catch(e:ModelFailure) { error(e.reason) }
+        finally { cfg.remove("key") }
+        val frame=android.graphics.RectF(0f,0f,1f,1f)
+        val covers=StudyCrop(NotebookPage(),false,frame,frame).boxes(boxes,"ink")
+        check(covers.any { b -> targets.any { it.rect.contains(b.x+b.width/2,b.y+b.height/2) } })
+        InstrumentationRegistry.getInstrumentation().sendStatus(0,android.os.Bundle().apply {
+            putString("stream","scan count="+covers.size+" ms="+(android.os.SystemClock.elapsedRealtime()-started))
+        })
+    }
+
     @Test fun live(){
         assumeTrue(InstrumentationRegistry.getArguments().getString("liveDeepSeek")=="true")
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext

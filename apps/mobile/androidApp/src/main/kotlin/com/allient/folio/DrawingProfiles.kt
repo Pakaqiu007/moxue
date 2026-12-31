@@ -6,26 +6,29 @@ internal data class BrushStyle(val name: String, val width: Float, val color: In
     val texture: Float = .65f, val grain: Float = 1f, val angle: Float = 0f, val variant: String = "")
 internal data class PressureProfile(val name: String, val threshold: Float)
 
+private fun brushArgb(a: Int, r: Int, g: Int, b: Int): Int = (a shl 24) or (r shl 16) or (g shl 8) or b
+private fun brushRgb(r: Int, g: Int, b: Int): Int = brushArgb(0xFF, r, g, b)
+
 internal val brushes = listOf(
-    BrushStyle("Pen", 2f, android.graphics.Color.rgb(35, 41, 39)),
-    BrushStyle("Pencil", 3f, android.graphics.Color.rgb(75, 71, 66), variant = "hb", texture = .72f),
-    BrushStyle("Marker", 9f, android.graphics.Color.argb(92, 234, 194, 67)),
-    BrushStyle("Fountain pen", 4f, android.graphics.Color.rgb(35, 41, 39)),
-    BrushStyle("Brush pen", 7f, android.graphics.Color.rgb(35, 41, 39)),
-    BrushStyle("Fineliner", 1.8f, android.graphics.Color.rgb(35, 41, 39)),
-    BrushStyle("Highlighter", 16f, android.graphics.Color.argb(70, 247, 211, 59)),
-    BrushStyle("Gel pen", 3.2f, android.graphics.Color.rgb(0, 80, 160)),
-    BrushStyle("Calligraphy", 6f, android.graphics.Color.rgb(60, 40, 20)),
-    BrushStyle("Spray", 14f, android.graphics.Color.rgb(120, 120, 120)),
-    BrushStyle("Chalk", 12f, android.graphics.Color.rgb(200, 200, 200)),
-    BrushStyle("Paint brush", 10f, android.graphics.Color.rgb(47, 93, 138), texture = .15f),
-    BrushStyle("Eraser", 22f, android.graphics.Color.TRANSPARENT, eraser = true),
+    BrushStyle("Pen", 2f, brushRgb(35, 41, 39)),
+    BrushStyle("Pencil", 3f, brushRgb(75, 71, 66), variant = "hb", texture = .72f),
+    BrushStyle("Marker", 9f, brushArgb(92, 234, 194, 67)),
+    BrushStyle("Fountain pen", 4f, brushRgb(35, 41, 39)),
+    BrushStyle("Brush pen", 7f, brushRgb(35, 41, 39)),
+    BrushStyle("Fineliner", 1.8f, brushRgb(35, 41, 39)),
+    BrushStyle("Highlighter", 16f, brushArgb(70, 247, 211, 59)),
+    BrushStyle("Gel pen", 3.2f, brushRgb(0, 80, 160)),
+    BrushStyle("Calligraphy", 6f, brushRgb(60, 40, 20)),
+    BrushStyle("Spray", 14f, brushRgb(120, 120, 120)),
+    BrushStyle("Chalk", 12f, brushRgb(200, 200, 200)),
+    BrushStyle("Paint brush", 10f, brushRgb(47, 93, 138), texture = .15f),
+    BrushStyle("Eraser", 22f, 0, eraser = true),
 )
 
 /** Contact quick profiles only set the activation threshold; curve shape comes from [CurvePreset]. */
 internal val pressureProfiles = listOf(
-    PressureProfile("Soft", 0.03f),
-    PressureProfile("Balanced", 0.08f),
+    PressureProfile("Soft", 0.0f),
+    PressureProfile("Balanced", 0.02f),
     PressureProfile("Firm", 0.16f),
 )
 

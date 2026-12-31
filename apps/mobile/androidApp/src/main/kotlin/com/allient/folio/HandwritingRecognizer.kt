@@ -141,8 +141,18 @@ internal object HandwritingRecognizer {
      * Text candidates for [strokes], best first. Strokes use the page's normalized coordinates; they
      * are scaled to document units so the recognizer sees the real proportions of the writing.
      */
-    suspend fun recognize(strokes: List<InkStroke>, tag: String): List<String> {
-        val model = download(tag)
+    suspend fun recognize(strokes: List<InkStroke>, tag: String): List<String> =
+        readInk(strokes,download(tag))
+
+    /** Course indexing never initiates a model download. */
+    suspend fun readInstalled(strokes: List<InkStroke>, tag: String): String {
+        val local = model(tag) ?: return ""
+        if (!RemoteModelManager.getInstance().isModelDownloaded(local).await()) return ""
+        return HandwritingLayout.lines(strokes).ifEmpty { listOf(strokes) }
+            .mapNotNull { readInk(it,local).firstOrNull() }.joinToString("\n")
+    }
+
+    private suspend fun readInk(strokes: List<InkStroke>, model: DigitalInkRecognitionModel): List<String> {
         val ink = Ink.builder().apply {
             var clock = 0L // Strokes keep their own timing; consecutive strokes get increasing times.
             strokes.filter { it.points.isNotEmpty() }.forEach { stroke ->

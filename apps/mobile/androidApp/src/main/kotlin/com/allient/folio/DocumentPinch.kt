@@ -75,12 +75,19 @@ internal fun Modifier.documentPinch(
                             factor = currentLimit(span / startSpan)
                             shift = to - from * factor
                         }
+                    } else if (fingers.size < 2 && !pinching) {
+                        startSpan = 0f
                     }
                     if (pinching) currentTake?.invoke() ?: event.changes.forEach { it.consume() }
                     if (event.changes.none { it.pressed } || (pinching && fingers.size < 2)) break
                 }
                 if (pinching) {
-                    currentZoom(factor, from, to)
+                    // Reset preview transform atomically with the committed zoom so the remaining finger never sees double-scale.
+                    val committedFactor = factor
+                    val committedFrom = from
+                    val committedTo = to
+                    factor = 1f; shift = Offset.Zero
+                    currentZoom(committedFactor, committedFrom, committedTo)
                     // Swallow what is left of the gesture, so the finger still down does not scroll or write.
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)

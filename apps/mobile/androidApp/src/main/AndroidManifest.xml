@@ -11,13 +11,15 @@
     <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_AD_ID" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION" tools:node="remove" />
-    <!-- WorkManager declares it, but backups never run as a foreground service. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove" />
+    <!-- Cross-app arbitrary-rectangle screen capture (ScreenProjectionService) on Android 10+/14+. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Voice notes are optional: don't hide Folio on Play from tablets without a microphone. -->
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Android 11+: the device's spell checker, which checks the words of a note (Check spelling). -->
     <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent>
             <action android:name="android.service.textservice.SpellCheckerService" />
         </intent>
@@ -62,6 +64,10 @@
             android:name=".ReaderActivity"
             android:exported="false"
             android:theme="@style/ReaderTheme" />
+        <service
+            android:name=".ScreenProjectionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <!-- Rotating or resizing must not rebuild the window: rebuilding it with a notebook open crashed the render
              thread on Mali tablets (SkSurface::getCanvas on a null surface). uiMode is left out so the theme still applies. -->
         <activity

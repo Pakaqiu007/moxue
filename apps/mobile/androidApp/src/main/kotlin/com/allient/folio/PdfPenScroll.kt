@@ -48,8 +48,13 @@ internal class DocumentPenState {
      * The fingers belong to a scroll or a pinch: the pages drop what they were writing with them. Nothing is consumed in
      * Compose for this, which would also keep a pen landing afterwards from ever reaching its page.
      */
-    fun takeFingers() = fingers.toList().forEach { it.cancelFingerGesture() }
+    fun takeFingers() {
+        if (fingers.isEmpty()) return
+        fingers.toList().forEach { it.cancelFingerGesture() }
+    }
     fun blocks(time: Long) = contact != null || proximity.near(time)
+    /** Blocks navigation (scroll/pinch) only while the pen is touching or actively hovering, never right after clean pen-up. */
+    fun blocksNavigation(time: Long) = contact != null || proximity.hovering(time)
 }
 
 /**
@@ -84,7 +89,7 @@ internal fun Modifier.penDocumentScroll(
             pen.pinched = false
             pen.grabbed = false
             pen.displacedDown = false
-            if (down.type != PointerType.Touch || pen.blocks(down.uptimeMillis)) return@awaitEachGesture
+            if (down.type != PointerType.Touch || pen.blocksNavigation(down.uptimeMillis)) return@awaitEachGesture
             val needed = if (fingerDrawing) 2 else 1
             val velocity = VelocityTracker()
             var travel = Offset.Zero
@@ -95,25 +100,37 @@ internal fun Modifier.penDocumentScroll(
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 // A pen arriving or coming near, a pinch, or the fast-scroll handle (which consumes) ends the scroll.
-                if (pen.blocks(event.changes.first().uptimeMillis) || pen.pinched || event.changes.any { it.type == PointerType.Stylus || it.type == PointerType.Eraser || it.isConsumed }) {
+                if (pen.blocksNavigation(event.changes.first().uptimeMillis) || pen.pinched || event.changes.any { it.type == PointerType.Stylus || it.type == PointerType.Eraser || it.isConsumed }) {
                     scrolling = false
                     break
                 }
                 val fingers = event.changes.filter { it.pressed && it.previousPressed }
                 most = maxOf(most, event.changes.count { it.pressed })
                 if (fingers.size >= needed && !(pen.grabbed && most == 1)) {
+                    val prevTravel = travel
                     val move = fingers.fold(Offset.Zero) { sum, change -> sum + change.positionChange() } / fingers.size.toFloat()
                     travel += move
+                    if (fingers.size == 1) {
+                        val single = fingers[0]
+                        val prevPos = single.previousPosition
+                        for (hist in single.historical) {
+                            velocity.addPosition(hist.uptimeMillis, prevTravel + (hist.position - prevPos))
+                        }
+                    }
                     velocity.addPosition(fingers[0].uptimeMillis, travel)
                     if (!scrolling && travel.getDistance() > viewConfiguration.touchSlop) { scrolling = true; pen.scrolled = true }
                     if (scrolling && enabled) {
                         // Taken first: the page must not see the scroll as its own gesture.
                         if (takeOne || most >= 2) pen.takeFingers()
                         moved = true
-                        currentScroll(-move.y)
-                        // The notebook can take over single-finger panning for all visible sheets.
-                        if ((most >= 2 || (panSingle && takeOne)) && !currentSideways(move.x) && !turned &&
-                            abs(travel.x) >= maxOf(48.dp.toPx(), size.width * .12f) && abs(travel.x) > abs(travel.y) * 1.25f) {
+                        if (move.y != 0f) currentScroll(-move.y)
+                        // The notebook can pan all visible sheets horizontally on single-finger drag when zoomed or in free-pan;
+                        // skip calling onSideways(0f) on pure vertical drag so it never triggers redundant viewport bumps.
+                        val allowSideways = most >= 2 || takeOne
+                        val pannedSideways = if (allowSideways && move.x != 0f) currentSideways(move.x) else false
+                        if ((most >= 2 || (panSingle && takeOne)) && !pannedSideways && !turned &&
+                            abs(travel.x) >= maxOf(48.dp.toPx(), size.width * .12f) && abs(travel.x) > abs(travel.y) * 1.25f &&
+                            !currentSideways(0f)) {
                             turned = true
                             currentTurn(travel.x < 0f)
                         }
@@ -126,13 +143,15 @@ internal fun Modifier.penDocumentScroll(
             val used = moved && currentEnd()
             if (scrolling && enabled && !used) {
                 val speed = -velocity.calculateVelocity().y
-                fling = this@coroutineScope.launch {
-                    list.scroll {
-                        var last = 0f
-                        AnimationState(0f, speed).animateDecay(decay) {
-                            val step = value - last
-                            last = value
-                            if (abs(scrollBy(step) - step) > .5f) cancelAnimation()
+                if (speed.isFinite() && abs(speed) > 60f) {
+                    fling = this@coroutineScope.launch {
+                        list.scroll {
+                            var last = 0f
+                            AnimationState(0f, speed).animateDecay(decay) {
+                                val step = value - last
+                                last = value
+                                if (abs(scrollBy(step) - step) > .5f) cancelAnimation()
+                            }
                         }
                     }
                 }

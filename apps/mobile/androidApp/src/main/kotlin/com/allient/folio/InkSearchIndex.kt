@@ -120,6 +120,20 @@ internal class InkSearchIndex(private val directory: File) {
         return "$language:${strokes.size}:$hash"
     }
 
+    fun cachedTexts(noteId: String): Map<String, String> = texts(load(noteId))
+
+    /** A stale handwriting transcript must not survive an erasure or move into a new course snapshot. */
+    fun matchingTexts(note: Notebook): Map<String,String> {
+        val cached = load(note.id)
+        return buildMap {
+            for (page in note.pages) {
+                val (key, text) = cached[page.id] ?: continue
+                if (text.isNotBlank() && key == signature(writingStrokes(page),key.substringBefore(':')))
+                    put(page.id,text)
+            }
+        }
+    }
+
     private fun texts(pages: Map<String, Pair<String, String>>) = pages.mapValues { it.value.second }
 
     /** A notebook id as a file name: whatever it holds, it stays inside [directory]. */
