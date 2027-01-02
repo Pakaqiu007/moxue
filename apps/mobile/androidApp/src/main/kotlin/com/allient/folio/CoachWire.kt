@@ -127,9 +127,21 @@ internal object CoachWire {
     catch (e: IOException) { throw e }
     catch (_: Exception) { fail() }
 
-    private fun decode(reader: BufferedReader, responses: Boolean, action: InkAction?, onFinish: ((String, Int) -> Unit)?): String {
+    /** Keep assistant content already decoded, never the SSE envelope, tool call or reasoning fields. */
+    fun readVisible(reader:BufferedReader,responses:Boolean,action:InkAction?,onFinish:((String,Int)->Unit)?=null,
+                    progress:((String)->Unit)?=null):String {
+        val visible=StringBuilder()
+        return try { decode(reader,responses,action,onFinish,visible,progress) }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){
+            if(visible.isNotBlank())StudyDrafts.interrupted(visible.toString())
+            else throw e as? CoachFailure ?: CoachFailure(if(e is java.net.SocketTimeoutException)InkError.TIMEOUT else InkError.NO_REPLY)
+        }
+    }
+
+    private fun decode(reader: BufferedReader, responses: Boolean, action: InkAction?, onFinish: ((String, Int) -> Unit)?,
+                       result:StringBuilder=StringBuilder(),progress:((String)->Unit)?=null): String {
         var total = 0
-        val result = StringBuilder()
         fun interrupted(): String = action?.let { CoachFragments.recover(result.toString(),it) }
             ?: fail(InkError.INCOMPLETE)
         fun append(text: String, snapshot: Boolean = false) {
@@ -137,8 +149,10 @@ internal object CoachWire {
                 if (text != result.toString()) fail()
                 return
             }
-            if (text.length > 32000 - result.length) fail(InkError.INCOMPLETE)
-            result.append(text)
+            val kept=text.take(32000-result.length)
+            result.append(kept)
+            if(kept.isNotEmpty())progress?.invoke(kept)
+            if(kept.length!=text.length)fail(InkError.INCOMPLETE)
         }
         fun line(): String? {
             val raw = reader.readLine() ?: return null
@@ -243,7 +257,7 @@ internal object CoachWire {
                 if (choice.value("index")?.toString()?.let { it != "0" } == true) fail()
                 val chunk = choice.value("delta")
                 val full = choice.value("message")
-                if (chunk != null && full != null || !sse && full == null) fail()
+                if (chunk != null && full != null || !sse && full == null && progress==null) fail()
                 if (chunk != null) append(message(chunk.asJsonObject))
                 if (full != null) append(message(full.asJsonObject),snapshot = true)
                 val finish = choice.text("finish_reason")

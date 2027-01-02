@@ -58,7 +58,7 @@ internal data class WeakPoint(
     val subject: String = "", val trend: String = "", val outcome: String = "",
 )
 internal data class PracticeGoal(val point:WeakPoint,val day:Int,val count:Int)
-internal data class PracticeItem(val question:String,val hint:String,val explanation:String)
+internal data class PracticeItem(val question:String,val hint:String,val explanation:String, val reviewNote:String="")
 
 /** Analysis and planning are local. Only generate sends selected topic and category labels. */
 internal interface StudyCoach {

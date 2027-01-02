@@ -7,9 +7,45 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.roundToInt
 
+/** Pure-Kotlin card summary extractor so list view & JVM tests stay fast and image-free. */
+internal object MistakeCardSummary {
+    private val genericObservation = Regex("^(?:问答收录|附图收录|主动收藏|拍题批改|图片问答收录|收进错题集|旧版错题|答题区留白)")
+    private val assistedAids = setOf("动笔前看提示", "选方法时求助", "中途看提示", "看过解析")
+
+    fun compact(raw: String, limit: Int): String =
+        raw.replace(Regex("\\s+"), " ").trim().take(limit)
+
+    fun wrongStep(correctionReason: String, mistake: String, observation: String): String {
+        val candidate = correctionReason.ifBlank { mistake }.ifBlank {
+            observation.takeIf { it.isNotBlank() && !genericObservation.containsMatchIn(it.trim()) }.orEmpty()
+        }
+        return compact(candidate, 120)
+    }
+
+    fun fixTip(memo: String, correctionFix: String): String =
+        compact(memo.ifBlank { correctionFix }, 140)
+
+    fun mastery(
+        lastCheckPassed: Boolean,
+        wrongCount: Int,
+        againCount: Int,
+        lapses: Int,
+        helpCount: Int,
+        aid: String,
+        due: Boolean,
+        reps: Int,
+    ): String = when {
+        lastCheckPassed -> "mastered"
+        wrongCount > 0 || againCount > 0 || lapses > 0 || helpCount > 0 || aid in assistedAids -> "weak"
+        !due && reps > 0 -> "mastered"
+        else -> "todo"
+    }
+}
+
 private val editLimits = mapOf(
     "subject" to 32, "section" to 48, "source" to 80, "tags" to 150,
     "problemType" to 80, "mistake" to 600,
+    "pauseAuto" to 1, "previousPause" to 1,
     "previousCause" to 24, "previousMinor" to 24, "hasPrevious" to 1,
     "method" to 32, "cause" to 24, "minor" to 24, "aid" to 24, "memo" to 180,
 )
@@ -61,6 +97,9 @@ private fun identity(card: JSONObject, nativeKey: String = ""): String {
     add(nativeKey)
     add(origin?.optString("noteId").orEmpty())
     add(origin?.optString("pageId").orEmpty())
+    // A pair of identical blank areas on one page are different questions.
+    // Archived native cards already have a question key, preserving V11 identities.
+    if(nativeKey.isBlank()) origin?.optJSONArray("area")?.let { add(it.toString()) }
     add(card.optString("question").trim())
     for (image in card.optJSONArray("images")?.items().orEmpty()) {
         add(image.optString("src"))
@@ -125,6 +164,25 @@ internal class DeckStore(private val db: SQLiteDatabase) {
 
     private fun index(id: String, card: JSONObject, edits: JSONObject, key: String) {
         val fields = card.labels()
+        val evidence = card.optJSONObject("correction")
+        // Only derive these compact, non-editable fields from a saved card/correction.
+        evidence?.let {
+            fields.put("autoCause",it.optString("category").takeIf { c -> c in CorrectionMemory.weights }.orEmpty())
+            val topic=it.optString("topic").take(60)
+            if(!edits.has("tags") || topic in fields.topics()) fields.put("firstTopic",topic)
+        }
+        val wrongStep = MistakeCardSummary.wrongStep(
+            evidence?.optString("reason").orEmpty(),
+            fields.optString("mistake"),
+            card.optString("observation"),
+        )
+        if (wrongStep.isNotEmpty()) fields.put("wrongStep", wrongStep)
+        val fixTip = MistakeCardSummary.fixTip(fields.optString("memo"), evidence?.optString("fix").orEmpty())
+        if (fixTip.isNotEmpty()) fields.put("fixTip", fixTip)
+        val hasImage = card.optJSONArray("images")?.let { arr ->
+            (0 until arr.length()).any { arr.optJSONObject(it)?.optString("src").orEmpty().isNotBlank() }
+        } == true
+        if (hasImage) fields.put("hasImage", "1")
         db.execSQL("INSERT OR REPLACE INTO card_meta VALUES(?,?,?,?,?,?)", arrayOf(
             id, fields.getString("subject"), fields.getString("section"), fields.toString(), edits.toString(), key,
         ))
@@ -191,6 +249,25 @@ internal class DeckStore(private val db: SQLiteDatabase) {
         val confirmed=fields.optString("cause").isNotEmpty()
         if(confirmed && fields.optString("minor")==fields.optString("cause"))fields.put("minor","")
         card.combine(fields)
+        val correction=if(native)input.optJSONObject("correction") else CorrectionMemory.photo(input)
+        if(correction!=null){
+            card.put("correction",correction)
+            if(card.optString("method").isEmpty()) card.put("method",correction.optString("method"))
+            if(!native)card.put("observation","拍题批改 · 附本次作答与原图")
+        }else if(!native){
+            val review=input.optJSONObject("photoReview")
+            if(review?.optString("verdict")=="error"){
+                val observed=StudyDrafts.clean(review.optString("observed"),220)
+                val proposed=StudyDrafts.clean(review.optString("fix"),450)
+                val advice=listOfNotNull(observed.takeIf { it.isNotBlank() }?.let { "识别 · $it" },
+                    proposed.takeIf { it.isNotBlank() }?.let { "改法待核对 · $it" }).joinToString("\n")
+                if(advice.isNotEmpty()){
+                    card.put("observation","拍题批改 · 未判错，待核对")
+                    card.put("suggestion",listOf(card.optString("suggestion"),advice).filter { it.isNotBlank() }.joinToString("\n"))
+                    card.put("answer",(card.optString("answer")+"\n\n"+advice).trim())
+                }
+            }
+        }
         val key = identity(card, nativeKey)
         val match = existing(key, card, native)
         val available = native && db.rawQuery("SELECT 1 FROM cards WHERE id=?", arrayOf(nativeKey)).use { !it.moveToFirst() }
@@ -205,6 +282,14 @@ internal class DeckStore(private val db: SQLiteDatabase) {
                     card.put(field, old.optString(field))
             }
             card.combine(edits)
+            // Same collection again is not a new exercise or a new memory. Do keep genuinely changed feedback.
+            if (old.toString()==card.toString()) return@deckTransaction id
+            // A later hint on the very same image must not erase a recorded correction.
+            if(old.has("correction") && !card.has("correction") && !confirmed){
+                event(id,"collect","补充收藏 · 保留原批改")
+                db.execSQL("UPDATE card_events SET snapshot=? WHERE id=last_insert_rowid() AND card_id=?",arrayOf(original,id))
+                return@deckTransaction id
+            }
         }
         if(confirmed && match==null)for(field in listOf("cause","minor","aid","method","memo"))
             edits.put(field,card.optString(field))
@@ -220,21 +305,41 @@ internal class DeckStore(private val db: SQLiteDatabase) {
 
     private fun edit(id: String, request: JSONObject) {
         val card = stored(id)
-        val changes = request.labels(strict = true)
+        val changes = JSONObject(request.toString()).apply { remove("pauseAuto") }.labels(strict = true)
+        for(k in listOf("pauseAuto","previousPause","previousCause","previousMinor","hasPrevious"))changes.remove(k)
+        val undo=request.optBoolean("undoCause")
+        if(undo){
+            require(card.optString("hasPrevious")=="1")
+            changes.put("cause",card.optString("previousCause")).put("minor",card.optString("previousMinor"))
+                .put("pauseAuto",card.optString("previousPause")).put("hasPrevious","")
+                .put("previousCause","").put("previousMinor","").put("previousPause","")
+        }else if(changes.has("cause")){
+            val pause=changes.optString("cause").isBlank() && card.optJSONObject("correction")!=null &&
+                (request.optString("pauseAuto")=="1" || request.optBoolean("pauseAuto",!request.has("pauseAuto") && card.optString("pauseAuto")=="1"))
+            changes.put("pauseAuto",if(pause)"1" else "")
+        }
         if(request.has("revision"))require(revision(id)==request.getString("revision"))
         if(changes.has("cause") && (changes.optString("cause") !in FocusRules.weights ||
                 changes.optString("cause")==changes.optString("minor",card.optString("minor"))))changes.put("minor","")
-        if(changes.has("cause") && (changes.optString("cause")!=card.optString("cause") ||
+        if(!undo && changes.has("cause") && (changes.optString("cause")!=card.optString("cause") ||
+                changes.optString("pauseAuto")!=card.optString("pauseAuto") ||
                 changes.optString("minor")!=card.optString("minor"))){
-            changes.put("previousCause",card.optString("cause")).put("previousMinor",card.optString("minor")).put("hasPrevious","1")
+            changes.put("previousPause",card.optString("pauseAuto")).put("previousCause",card.optString("cause")).put("previousMinor",card.optString("minor")).put("hasPrevious","1")
         }
-        require(changes.length() > 0)
+        if (changes.length() == 0) return
         db.rawQuery("SELECT edits,identity_key FROM card_meta WHERE card_id=?", arrayOf(id)).use {
             require(it.moveToFirst())
             val edits = JSONObject(it.getString(0)).combine(changes)
             write(id, card.combine(changes), edits, it.getString(1), false)
         }
-        event(id, "edit", listOf(if(changes.has("cause")) "本人确认 · "+card.optString("cause").ifBlank{"已撤销，待补记"} else "已整理",
+        event(id, "edit", listOf(when{
+                undo -> "已撤销上次改判"
+                !changes.has("cause") -> "已整理"
+                card.optString("cause").isNotEmpty() -> "本人确认 · "+card.optString("cause")
+                card.optString("pauseAuto")=="1" -> "本人暂不采用自动归类"
+                card.optJSONObject("correction")!=null -> "保留批改记录"
+                else -> "已清除主因"
+            },
             card.optString("minor").takeIf { it.isNotBlank() }?.let { "次因 $it" }.orEmpty(),
             card.optString("subject"), card.optString("section"), card.optString("tags"),
             card.optString("method"),card.optString("aid"),card.optString("memo")).filter { it.isNotBlank() }.joinToString(" · "), card.optString("mistake"))
@@ -253,7 +358,18 @@ internal class DeckStore(private val db: SQLiteDatabase) {
 
         fun summary(today: Int): JSONObject {
             val due = SpacedRepetition.isDue(review, today)
+            val wrongStep = fields.optString("wrongStep").ifBlank {
+                MistakeCardSummary.wrongStep("", fields.optString("mistake"), "")
+            }
+            val fixTip = fields.optString("fixTip").ifBlank {
+                MistakeCardSummary.fixTip(fields.optString("memo"), "")
+            }
+            val mastery = MistakeCardSummary.mastery(
+                evidence.lastCheckPassed, evidence.wrongCount, evidence.again,
+                review?.lapses ?: 0, evidence.helpCount, fields.optString("aid"), due, review?.reps ?: 0,
+            )
             return fields.put("id", id).put("title", title).put("topics", JSONArray(fields.topics()))
+                .put("wrongStep", wrongStep).put("fixTip", fixTip).put("mastery", mastery)
                 .put("days", (review?.due ?: today) - today).put("due", due)
                 .put("reps", review?.reps ?: 0).put("lapses", review?.lapses ?: 0)
                 .put("archives", evidence.archives).put("selfCount", evidence.selfCount)
@@ -425,6 +541,7 @@ internal class DeckStore(private val db: SQLiteDatabase) {
     fun recordPractice(outcome: PracticeOutcome): Boolean = db.deckTransaction {
         if (outcome.status !in listOf("passed", "needs_review")) return@deckTransaction false
         val binding = papers.consume(outcome.id) ?: return@deckTransaction false
+        if(papers.isReference(binding.paperId,binding.index))return@deckTransaction false
         if(outcome.assisted) log(binding.cardId,"help","",binding.paperId,binding.index,"纸面练习查看提示或解答")
         val helped=papers.wasHelped(binding.cardId,binding.paperId,binding.index)
         log(binding.cardId, if (outcome.checked && !helped) "checked" else "self",

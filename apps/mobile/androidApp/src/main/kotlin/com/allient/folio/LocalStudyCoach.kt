@@ -115,7 +115,7 @@ internal class LocalStudyCoach(
         try {
             val raw = transport.complete(CoachProtocol.PRACTICE,input,null)
             return try { CoachProtocol.practice(raw,goal.count) }
-            catch (_: Exception) { throw CoachFailure(InkError.INVALID_RESPONSE) }
+            catch (_: Exception) { StudyDrafts.practice(raw,goal.count).ifEmpty { throw CoachFailure(InkError.INVALID_RESPONSE) } }
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             throw CoachFailure(InkError.TIMEOUT)

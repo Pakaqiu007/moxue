@@ -295,11 +295,12 @@ internal class SkydiveCoachPainter {
             return InkRect(l, t, r, b)
         }
 
-        val inline = activeReport?.action == InkAction.CHECK && coach.lightCorrections &&
+        val cardMode = coach.hintStyle == CoachHintStyle.PICTURE
+        val inline = !cardMode && activeReport?.action == InkAction.CHECK &&
             activeReport.checkState == InkCheckState.ERRORS && activeReview == null
         val correcting = activeReport?.action == InkAction.CHECK &&
             activeReport.checkState == InkCheckState.ERRORS && activeReview == null
-        val showPicture = activeReview == null && activeHintAction != null && coach.hintStyle == CoachHintStyle.PICTURE
+        val showPicture = false
         val tint = page?.let { PagePaper.argb(it.paperColor) } ?: android.graphics.Color.WHITE
         val dark = android.graphics.Color.red(tint) * 299 + android.graphics.Color.green(tint) * 587 +
             android.graphics.Color.blue(tint) * 114 < 115000
@@ -325,7 +326,7 @@ internal class SkydiveCoachPainter {
             page.blocks.filter { it.layerId in visibleLayers && it.width > 0.01f && it.height > 0.01f }.forEach { b ->
                 extraObstacles += docToRef(InkRect(b.x, b.y, b.x + b.width, b.y + b.height))
             }
-            val stepStrokeIds = coach.sheetSteps.flatMapTo(hashSetOf()) { it.strokeIds }
+            val stepStrokeIds = versionSteps.flatMapTo(hashSetOf()) { it.strokeIds }
             extraObstacles += collectStrokeBandObstacles(page, visibleLayers, stepStrokeIds, ::docToRef)
 
             val imageEdge = NotebookImageStore.edgeFor(page.images.distinctBy { it.path }.size)
@@ -342,7 +343,7 @@ internal class SkydiveCoachPainter {
                     val bands = scanCachedPdfInkBands(cachedBmp, img, ::docToRef, precise = correcting)
                     scannedPdfStrips += bands
                     extraObstacles += bands
-                } else if (!isFullPageBg || correcting) {
+                } else if (!isFullPageBg || correcting || activeHintAction != null) {
                     val solid = docToRef(InkRect(img.x, img.y, img.x + img.width, img.y + img.height))
                     extraObstacles += solid
                     opaqueImages += solid
@@ -365,6 +366,17 @@ internal class SkydiveCoachPainter {
         // resolveBox may already have snapped a straddling box to part of the longer
         // adjacent line. Use the original crop geometry when comparing whole rows.
         val unlocated = checkOverlays.filter { it.box.regionOnly }.mapTo(hashSetOf()) { it.box.step }
+        val hint = activeReport?.overlays?.firstOrNull()?.takeIf { activeHintAction != null }
+        if (hint != null) {
+            // A text/PDF box with no local handwriting still needs visible content.
+            // Never count the box itself or the bounds of an opaque image as evidence.
+            if (hint.box.regionOnly) unlocated += hint.box.step
+            else if (hint.box.strokeIds.isEmpty()) {
+                val target = docToRef(hint.box.bounds)
+                val printed = textObstacles + CoachCanvasLayout.extractInkLineBands(scannedPdfStrips)
+                if (printed.count { it.intersects(target) } != 1) unlocated += hint.box.step
+            }
+        }
         val sourceBoxes = checkOverlays.filterNot { it.box.regionOnly }.map { o ->
             val area = coach.lastUsedArea
             val raw = if (area != null) o.normalizedBox?.toDocumentRect(area) else null
@@ -404,7 +416,17 @@ internal class SkydiveCoachPainter {
         } else emptyMap()
         activeReport?.overlays?.forEach { o ->
             if (o.box.version == reportVersion) {
-                boxByStep[o.box.step] = alignedCheckBoxes[o.box.step] ?: docToRef(o.box.bounds)
+                val baseBox = alignedCheckBoxes[o.box.step] ?: docToRef(o.box.bounds)
+                // For unlocated checks (regionOnly = true), anchor the margin note near real ink/text
+                // inside the crop rather than the giant full-region rect so notes never fly to a far corner.
+                if (o.box.regionOnly && activeReport.action == InkAction.CHECK) {
+                    val insideInk = (versionSteps.map { docToRef(it.bounds) } + textObstacles)
+                        .filter { it.intersects(baseBox) && it.width < baseBox.width * 0.96f }
+                    val nearTarget = insideInk.lastOrNull() ?: baseBox
+                    boxByStep[o.box.step] = nearTarget
+                } else {
+                    boxByStep[o.box.step] = baseBox
+                }
             }
         }
         if (activeReport?.canShowPass(coach.currentVersion()) == true) {
@@ -416,7 +438,7 @@ internal class SkydiveCoachPainter {
         }
 
         val mergedConsequenceSteps = hashSetOf<Int>()
-        val cues = buildList {
+        val cues = if (cardMode && activeReview == null) emptyList() else buildList {
             when {
                 activeReview != null && activeReview.review.source == InkReviewSource.ANSWER && activeReview.review.step != null -> {
                     val step = activeReview.review.step
@@ -473,17 +495,27 @@ internal class SkydiveCoachPainter {
                         val firstStep = activeReport.firstError?.box?.step
                         val independents = activeReport.independentErrors
                         independents.forEachIndexed { idx, o ->
-                            val isFirst = firstStep != null && o.box.step == firstStep
+                            val isUnlocated = o.box.step in unlocated
+                            val isFirst = !isUnlocated && firstStep != null && o.box.step == firstStep
                             val conciseTip = CoachCanvasLayout.paperCorrection(o.shortTip, o.detail, o.guide, o.knowledgeTag)
+                            val prefix = when {
+                                isUnlocated -> "批注 · "
+                                isFirst -> "#${o.box.step} 首错  "
+                                else -> "#${o.box.step}  "
+                            }
                             add(
                                 PaperCue(
                                     step = o.box.step,
                                     mark = o.mark,
                                     span = o.span,
-                                    primaryLine = (if (isFirst && !inline) "#${o.box.step} 首错  " else "#${o.box.step}  ") + conciseTip,
+                                    primaryLine = prefix + conciseTip,
                                     secondaryLines = emptyList(),
-                                    compactGlyph = if (isFirst) "#${o.box.step}" else "!${o.box.step}",
-                                    tone = if (isFirst) PaperTone.FIRST_ERROR else PaperTone.ERROR,
+                                    compactGlyph = if (isUnlocated) "注" else if (isFirst) "#${o.box.step}" else "!${o.box.step}",
+                                    tone = when {
+                                        isUnlocated -> PaperTone.REVIEW
+                                        isFirst -> PaperTone.FIRST_ERROR
+                                        else -> PaperTone.ERROR
+                                    },
                                     priority = if (isFirst) 0 else idx + 1,
                                 ),
                             )
@@ -704,9 +736,37 @@ internal class SkydiveCoachPainter {
             extraObstacles = if (correcting) extraObstacles.map { it.expand(4f) } else extraObstacles,
             preferMargins = true,
             maxMarginSweep = if (showPicture) 660f else 440f,
-            requireText = correcting || showPicture,
+            requireText = correcting || activeHintAction != null,
         )
         var planned = arrange(specs)
+        // A long hint can miss the gap below an expansion by just one line. Try
+        // reflowing within the existing hard limit before moving to a far column.
+        if (hint != null && picture == null && specs.size == 1 && hardMaxNoteWidthRef > maxNoteWidthRef) {
+            val spec = specs.single()
+            fun distance(result: PaperLayoutResult): Float {
+                val r = result.placed.singleOrNull()?.noteRect ?: return Float.POSITIVE_INFINITY
+                val t = spec.targetSubRect
+                return hypot(max(0f, max(r.left - t.right, t.left - r.right)),
+                    max(0f, max(r.top - t.bottom, t.top - r.bottom)))
+            }
+            if (distance(planned) > 110f) {
+                val width = hardMaxNoteWidthRef - (padXRef * 2f).roundToInt()
+                val rows = bubbleLayouts.getValue(spec.step).mapIndexed { index, (paint, _) ->
+                    paint to CoachCanvasLayout.layoutBalancedPaperMath(cues.single().allLines[index], paint, width, width)
+                }
+                if (rows.none { it.second.overflow }) {
+                    val wider = spec.copy(
+                        fullWidth = rows.maxOf { it.second.widthPx } + padXRef * 2f + 2f,
+                        fullHeight = rows.sumOf { it.second.heightPx } + (rows.size - 1) * lineGapRef + padYRef * 2f + 2f,
+                    )
+                    val retry = arrange(listOf(wider))
+                    if (distance(retry) < distance(planned)) {
+                        bubbleLayouts[spec.step] = rows
+                        planned = retry
+                    }
+                }
+            }
+        }
         // Before yielding the only free column to a consequence, try the same
         // correction and type size at narrower widths. Commit only a placed layout.
         val retryRoot = cues.firstOrNull {
@@ -757,12 +817,28 @@ internal class SkydiveCoachPainter {
                 } else compactAttempt
             }
         } else planned
+        // If an unlocated (boxless) note was forced far away from the expression, gracefully overflow
+        // it to the clean inspector card instead of stranding a disconnected bubble across the page.
+        val finalLayout = if (unlocated.isEmpty()) layout else {
+            val farUnlocated = layout.placed.filter { p ->
+                if (p.step !in unlocated) return@filter false
+                val r = p.noteRect
+                val t = p.targetSubRect
+                hypot(max(0f, max(r.left - t.right, t.left - r.right)),
+                    max(0f, max(r.top - t.bottom, t.top - r.bottom))) > 210f
+            }.mapTo(hashSetOf()) { it.step }
+            if (farUnlocated.isEmpty()) layout
+            else PaperLayoutResult(
+                placed = layout.placed.filterNot { it.step in farUnlocated },
+                overflowSteps = (layout.overflowSteps + farUnlocated).distinct(),
+            )
+        }
 
         val cueByStep = cues.associateBy { it.step }
         val specByStep = specs.associateBy { it.step }
         val neighborPool = obstacles + textObstacles + extraObstacles
 
-        val markObstacles = strokeInk + extraObstacles + textObstacles + reservedChrome + layout.placed.map { it.noteRect }
+        val markObstacles = strokeInk + extraObstacles + textObstacles + reservedChrome + finalLayout.placed.map { it.noteRect }
         fun checkMark(step: Int, t: ScreenRect, left: Boolean, consequence: Boolean): AndroidPath? {
             if (step !in trustedMarks || observedInk.none { it.intersects(t) }) return null
             val shape = CoachCheckMarks.plan(t, markObstacles, pageBounds, inline || !consequence, step in mergedConsequenceSteps, left)
@@ -786,7 +862,8 @@ internal class SkydiveCoachPainter {
 
         // A correction without a safe note slot must never produce a bare, unchecked
         // frame/underline. The overlay opens the existing movable explanation instead.
-        val overflowMarks = if (correcting || showPicture) emptyList() else layout.overflowSteps.mapNotNull { step ->
+        val overflowMarks = if (correcting || showPicture) emptyList() else finalLayout.overflowSteps.mapNotNull { step ->
+            if (step in unlocated) return@mapNotNull null
             val cue = cueByStep[step] ?: return@mapNotNull null
             val spec = specByStep[step] ?: return@mapNotNull null
             val t = spec.targetSubRect
@@ -803,7 +880,7 @@ internal class SkydiveCoachPainter {
             )
         }
 
-        val frozenItems = layout.placed.mapNotNull { chosen ->
+        val frozenItems = finalLayout.placed.mapNotNull { chosen ->
             val item = if (picture == null || picture.height >= chosen.noteRect.height) chosen else {
                 val r = chosen.noteRect
                 val top = if (chosen.side == "above") r.bottom - picture.height else r.top
@@ -818,7 +895,7 @@ internal class SkydiveCoachPainter {
             val gapInfo = CoachCanvasLayout.measureInterLineGap(item.targetSubRect, neighborPool)
             val inkArgb = if (!inline) toneColor(cue.tone).toArgb() else when (cue.tone) {
                 PaperTone.FIRST_ERROR -> penColors.firstError
-                PaperTone.CONSEQUENCE -> penColors.consequenceText
+                PaperTone.CONSEQUENCE, PaperTone.REVIEW -> penColors.consequenceText
                 else -> penColors.error
             }.toArgb()
 
@@ -835,7 +912,7 @@ internal class SkydiveCoachPainter {
                 vOver > 2f && hOver > 6f && vOver < b.height * .55f
             }
             var useSideMarkOnly = false
-            var suppressMark = showPicture || blankTargetOnInkedPage || correcting &&
+            var suppressMark = showPicture || item.step in unlocated || blankTargetOnInkedPage || correcting &&
                 (item.step !in trustedMarks || opaqueImages.any { it.intersects(item.targetSubRect) })
             fun safeSideBracket(bracketSide: String): AndroidPath? {
                 if (straddlingAmbiguous) {
@@ -929,25 +1006,31 @@ internal class SkydiveCoachPainter {
                 cue.tone == PaperTone.OK -> false
                 suppressMark -> false
                 !item.drawArrow -> false
-                correcting && leaderDist > 110f -> false
+                (correcting || activeHintAction != null) && leaderDist > 110f -> false
                 // Prefer short or omitted arrows on merged consequences or ultra-tight adjacent cues
                 isMergedConsequence && leaderDist <= 34f -> false
                 isConsequence && item.compact && leaderDist <= 28f -> false
                 else -> leaderDist >= 8f
             }
             val arrowPathRef = if (!shouldDrawArrow) null else {
+                // When the note extends below a short result, its centre may be
+                // several rows lower. Aim at the ink, not the padded lower edge.
+                val y = item.targetSubRect.centerY
+                val beside = activeHintAction != null && (item.side == "left" || item.side == "right") &&
+                    y in (item.noteRect.top + 6f)..(item.noteRect.bottom - 6f)
                 buildCurvedLeaderArrow(
-                    item.leaderFrom,
-                    item.leaderTo,
+                    if (beside) item.leaderFrom.copy(y = y) else item.leaderFrom,
+                    if (beside) item.leaderTo.copy(y = y) else item.leaderTo,
                     item.step,
                     (if (inline) 1.05f else REF_DP * paperScale).coerceIn(0.95f, 1.4f),
                 ).asAndroidPath().let(::AndroidPath).takeUnless { arrow ->
-                    if (!correcting) return@takeUnless false
+                    if (!correcting && activeHintAction == null) return@takeUnless false
                     // The curved path and arrowhead can stray outside a clear straight leader.
                     val bounds = RectF()
                     arrow.computeBounds(bounds, true)
                     bounds.inset(-1.5f, -1.5f)
-                    markObstacles.any { r ->
+                    val blocked = if (activeHintAction == null) markObstacles else markObstacles + handwriting
+                    blocked.any { r ->
                         r != item.noteRect && bounds.intersects(r.left, r.top, r.right, r.bottom)
                     }
                 }
@@ -1016,7 +1099,7 @@ internal class SkydiveCoachPainter {
         return FrozenScene(
             refHeight = refHeight,
             items = frozenItems,
-            overflowSteps = layout.overflowSteps,
+            overflowSteps = finalLayout.overflowSteps,
             overflowMarks = overflowMarks,
         )
     }
@@ -1064,8 +1147,9 @@ internal class SkydiveCoachPainter {
         canvas.save()
         canvas.scale(pageWidth / REF_WIDTH, pageHeight / refHeight)
         try {
-            // 1. Boxed selection area frame in document space
-            if (area != null) {
+            // 1. Boxed selection area frame in document space — show only when no paper annotations
+            // are active so we never stack nested dashed frames on top of each other.
+            if (area != null && (activeScene == null || activeScene.items.isEmpty())) {
                 val areaColor = FolioColors.Selection.toArgb()
                 strokePaint.color = areaColor
                 strokePaint.alpha = (255 * 0.34f).roundToInt()

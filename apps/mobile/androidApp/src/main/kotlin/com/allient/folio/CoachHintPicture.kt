@@ -9,12 +9,15 @@ import androidx.compose.ui.graphics.toArgb
 import kotlin.math.roundToInt
 
 internal enum class CoachHintStyle(val key: String, val label: String) {
-    SKYDIVE("skydive", "Skydive 原版"),
-    PICTURE("picture", "小图提示");
+    SKYDIVE("skydive", "纸面贴行批注"),
+    PICTURE("picture", "卡片查看");
 
     companion object {
         const val PREFERENCE = "coachPaperHintStyle"
-        fun fromKey(value: String?) = entries.firstOrNull { it.key == value } ?: SKYDIVE
+        fun fromKey(value: String?) = when (value) {
+            "picture", "card" -> PICTURE
+            else -> SKYDIVE
+        }
     }
 }
 

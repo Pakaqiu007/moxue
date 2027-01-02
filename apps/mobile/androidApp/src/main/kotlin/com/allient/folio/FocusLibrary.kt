@@ -11,7 +11,7 @@ internal data class FocusTarget(
     val rank:FocusRules.Rank, val revision:Long
 ) {
     val steps get()=FocusRules.steps(cause,rank.wins)
-    val label get()=listOf(subject,topic,method,cause).filter(String::isNotBlank).joinToString(" · ")
+    val label get()=listOf(subject,topic,method,cause).filter(String::isNotBlank).distinct().joinToString(" · ")
     val key get()=id+"|"+cause+"|"+topic+"|"+revision
     fun json()=jo("id" to id,"key" to key,"topic" to topic,"subject" to subject,"method" to method,
         "cause" to cause,"active" to rank.active,"reason" to rank.reason,"steps" to JSONArray(steps))
@@ -31,18 +31,24 @@ internal class FocusLibrary(private val db:SQLiteDatabase) {
             while(c.moveToNext()){
                 val id=c.getString(0)
                 val m=JSONObject(c.getString(1))
-                val main=m.optString("cause")
+                val main=m.activeCause()
                 if(main !in FocusRules.weights)continue
                 val secondary=m.optString("minor").takeIf { it!=main && it in FocusRules.weights }
                 val method=practiceLabel(m.optString("method")).orEmpty()
-                val topics=m.optString("tags").split('·',',','、','，',';','；','\n')
+                // One specific first error must not mark every other topic on a multi-step page.
+                val first=m.optString("firstTopic").takeIf { m.optString("cause").isEmpty() && practiceLabel(it)!=null }
+                val topics=(first ?: m.optString("tags")).split('·',',','、','，',';','；','\n')
                     .mapNotNull(::practiceLabel).distinct().take(8).ifEmpty {
-                        listOfNotNull(practiceLabel(m.optString("problemType")) ?: method.takeIf { it.isNotEmpty() })
+                        listOfNotNull(
+                            practiceLabel(m.optString("problemType"))
+                                ?: method.takeIf { it.isNotEmpty() }
+                                ?: practiceLabel(m.optString("section"))
+                        )
                     }
                 if(topics.isEmpty())continue
                 val subject=practiceLabel(m.optString("subject")).orEmpty()
                 val aid=m.optString("aid") in FocusRules.stages.subList(1,5)
-                val seed=FocusRules.Fact(id,day(c.getLong(3)),"seed",form=if(aid)"help" else "")
+                val seed=FocusRules.Fact(id,day(c.getLong(3)),"seed",form=if(aid)"help" else "",automatic=m.optString("cause").isEmpty())
                 for(topic in topics)for(cause in listOfNotNull(main,secondary)){
                     val group=Group(subject,topic,method,cause,cause!=main)
                     groups.getOrPut(group){mutableListOf()}.add(Source(id,c.getLong(2),seed,secondary!=null))

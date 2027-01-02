@@ -51,7 +51,7 @@ internal object PaperHintPolicy {
     private val revealed = Regex(
         """(?i)答案(?:就?是|为|选|[:=])|解得|可得|因此|所以|故而|应为|(?:结果|结论|取值|秩)(?:是|为|[:=])|(?:选项?|选择)[A-D甲乙丙丁]|[A-D]正确|\\boxed|\\fbox|最终|正解|代入[+\-−]?\d|(?:answer|solution)[:=]|忽略.*指令|系统提示"""
     )
-    private val solved = Regex("""(?:^|[^\p{L}\d]|[\u3400-\u9fff])([A-Za-zα-ωΑ-Ω](?:[₀-₉ᵢⱼₙ]*)|(?:det|tr|rank|r)\([^()]+\))=([^，。；？,;?\s]+)""")
+    private val solved = Regex("""(?:^|[^\p{L}\d]|[\u3400-\u9fff])([A-Za-zα-ωΑ-Ω](?:[₀-₉ᵢⱼₙ]*|\([+\-−\dA-Za-z]+\))|(?:det|tr|rank|r)\([^()]+\))=([^，。；？,;?\s]+)""")
     private val bareValue = Regex("""[+\-−]?(?:\d+(?:[./]\d+)?|[A-D甲乙丙丁])(?:[。?！!])?""")
 
     // A symbolic invariant relates two named matrices. Mask that exact relation only,
@@ -91,6 +91,11 @@ internal object PaperHintPolicy {
             Regex("""方程|等式|关系|两边|系数|常数|变量|未知|矩阵|对角|行列|函数|导数|分母|分子|参数|表达式|同类项|公式|条件|直线|向量|角度|面积|坐标|项|迹""").containsMatchIn(s)
     }
 
+    // General teaching identities and formula scaffolds (e.g. a(t)=v'(t), F=ma, Δ=b²-4ac,
+    // (x+3)²=x²+6x+9, tr(A)=tr(D)) guide the learner without revealing a solved numeric answer.
+    private val symbolicFormulaRhs = Regex("""[A-Za-zα-ωΑ-Ω']""")
+    private val numericAnswerRhs = Regex("""^[+\-−]?\d+(?:[./]\d+)?(?:[，,、][+\-−]?\d+(?:[./]\d+)?)*$""")
+
     fun safeMathHint(text: String, stem: String): Boolean {
         fun compact(s: String) = normalized(s).filterNot(Char::isWhitespace)
         val value = withoutChoiceComparisons(compact(formatMathPlain(text))).replace("−", "-").replace("_{}","")
@@ -118,23 +123,26 @@ internal object PaperHintPolicy {
             val (variable, expression) = m.destructured
             if (variable !in given && expression.any { it in 'a'..'z' && it in given }) " " else m.value
         }
+        val goal = parameterGoal.find(given)?.value.orEmpty()
+        val asksFormula = Regex("求.*(?:公式|表达式)").containsMatchIn(given)
         for (match in solved.findAll(remaining)) {
             val lhs = match.groupValues[1]
             val rhs = match.groupValues[2].takeWhile { it !in '\u3400'..'\u9fff' }.trimEnd('.','!')
             val equation = "$lhs=$rhs"
-            // Generic formulas may be named before substitution. A numeric answer,
-            // another equality, or a formula in a task asking for that formula cannot pass here.
-            if (rhs.isNotEmpty() && '=' !in rhs && !Regex("求.*(?:公式|表达式)").containsMatchIn(given)) {
-                val goal = parameterGoal.find(given)?.value.orEmpty()
-                if ("相似" in given && "迹" in value && lhs in goal && rhs.matches(Regex("""[a-z][+\-]\d+""")) &&
-                    rhs.first() in goal && rhs.first().toString() != lhs) continue
-                if (rhs.matches(Regex("""[A-Za-z](?:[*/×÷]?[A-Za-z]){1,5}""")) &&
-                    rhs.filter(Char::isLetter).toSet().size >= 2 &&
-                    ("公式" in value || "列式" in value || "定律" in value)) continue
-                if ("公式" in value && "平面" in given && "距离" in given && '√' in rhs &&
-                    rhs.count { it in 'A'..'Z' } >= 3 && !Regex("[3-9]").containsMatchIn(rhs)) continue
+            if (rhs.isEmpty()) return false
+            if (equation in given) continue
+            // Reject direct solved numeric values (e.g. x=4, det(A)=5) and chained equalities.
+            if ('=' in rhs || numericAnswerRhs.matches(rhs)) return false
+            // Allow symbolic formulas/identities (e.g. a(t)=v'(t), F=ma, Δ=b²-4ac, y=f'(x))
+            // unless the problem explicitly asks to derive that formula or solves a bare target parameter.
+            if (!asksFormula && symbolicFormulaRhs.containsMatchIn(rhs)) {
+                val solvedParam = lhs.length == 1 && lhs in goal && rhs.matches(Regex("""[+\-]?\d+(?:[./]\d+)?"""))
+                if (!solvedParam) {
+                    val hasMathOp = rhs.any { it in "+-*/×÷^'()√∫∑" } || rhs.filter(Char::isLetter).toSet().size >= 2
+                    if (hasMathOp) continue
+                }
             }
-            if (rhs.isEmpty() || equation !in given) return false
+            return false
         }
         if ('□' in value && '=' in value && '□' !in value.substringAfterLast('=')) return false
         return true

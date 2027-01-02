@@ -242,7 +242,10 @@ private fun computeRegionDigest(
     }
     for (blk in page.blocks) {
         if (blk.layerId !in visibleLayers || !intersectsArea(blk.x, blk.y, blk.width, blk.height, area)) continue
-        if (blk.kind == InkBlock.Cover) continue
+        if (blk.kind == InkBlock.Cover) {
+            mixStr(blk.id); mixF(blk.x); mixF(blk.y); mixF(blk.width); mixF(blk.height)
+            continue
+        }
         hasAny = true
         mixStr(blk.id); mixStr(blk.kind); mixStr(blk.text); mixF(blk.x); mixF(blk.y); mixF(blk.width); mixF(blk.height)
     }

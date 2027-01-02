@@ -325,7 +325,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
     }
     override fun stream(input:JSONObject,delta:(String)->Unit) = stream(input,{},delta)
 
-    internal fun stream(input:JSONObject,dispatch:()->Unit,delta:(String)->Unit){
+    internal fun stream(input:JSONObject,dispatch:()->Unit,delta:(String)->Unit,progress:((String)->Unit)?=null){
         val coach=input.optBoolean("inkCoach")
         val initialBody=requestBody(input, stripThinkingParams = false)
         val hasThinkingParam = initialBody.has("reasoning_effort") || initialBody.has("reasoning") || initialBody.has("thinking")
@@ -353,7 +353,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
                     return code to errText
                 }
                 if(coach){
-                    http.inputStream.bufferedReader().use { reader -> delta(CoachWire.readAction(reader,responses,InkAction.entries.firstOrNull { it.name == input.optString("coachAction") },coachFinish)) }
+                    http.inputStream.bufferedReader().use { reader -> delta(CoachWire.readVisible(reader,responses,InkAction.entries.firstOrNull { it.name == input.optString("coachAction") },coachFinish,progress)) }
                     return code to ""
                 }
                 http.inputStream.bufferedReader().use { reader -> readEvents(reader,delta) }
@@ -387,10 +387,29 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
         val calls=mutableMapOf<Int,StringBuilder>()
         var total=0
         var done=false
+        var visible=false
+        fun deliver(text:String) {
+            if(text.isNotEmpty()){visible=true;delta(text)}
+        }
+        fun emitContent(part:JSONObject?){
+            if(part==null || part.optString("role","assistant")!="assistant")return
+            when(val value=part.opt("content")){
+                is String->deliver(value)
+                is JSONArray->for(piece in value.items())if(piece.optString("type") in setOf("text","output_text"))
+                    (piece.opt("text") as? String)?.let(::deliver)
+            }
+        }
+        fun snapshot(response:JSONObject?){
+            if(visible || response==null)return
+            val text=response.opt("output_text") as? String
+            if(!text.isNullOrEmpty())deliver(text)
+            else response.optJSONArray("output")?.items()?.filter{it.optString("type")=="message"}?.forEach(::emitContent)
+        }
         while(!stopped){
-            val line=reader.readLine()?:break
-            if(!line.startsWith("data:"))continue
-            val data=line.substring(5).trim()
+            val line=reader.readLine()?.trim()?.removePrefix("\uFEFF")?:break
+            val whole=line.startsWith("{")
+            if(!whole&&!line.startsWith("data:"))continue
+            val data=if(whole)line else line.substring(5).trim()
             if(data=="[DONE]"){done=!responses;break}
             if(data.isEmpty())continue
             total+=data.length
@@ -398,14 +417,24 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
             val event=JSONObject(data)
             if(event.has("error"))throw ModelFailure("服务端返回错误")
             if(responses)when(event.optString("type")){
-                "response.output_text.delta","response.refusal.delta"->delta(event.getString("delta"))
+                "response.output_text.delta","response.refusal.delta"->deliver(event.getString("delta"))
+                "response.output_text.done"->if(!visible)deliver(event.optString("text"))
                 "response.function_call_arguments.delta"->calls.getOrPut(event.optInt("output_index")){StringBuilder()}.append(event.getString("delta"))
-                "response.completed"->{done=true;break}
-                "response.incomplete","response.failed","error"->throw ModelFailure("生成未完成，请重试")
+                "response.completed"->{snapshot(event.optJSONObject("response"));done=true;break}
+                "response.incomplete","response.failed","error"->{
+                    snapshot(event.optJSONObject("response"))
+                    throw ModelFailure("生成未完成，请重试")
+                }
+                else->if(whole){
+                    snapshot(event)
+                    done=event.optString("status")=="completed"
+                    break
+                }
             } else {
                 val choice=event.optJSONArray("choices")?.optJSONObject(0)?:continue
                 val part=choice.optJSONObject("delta")
-                if(part!=null&&!part.isNull("content"))delta(part.getString("content"))
+                emitContent(part)
+                if(!visible)emitContent(choice.optJSONObject("message"))
                 part?.optJSONArray("tool_calls")?.items()?.forEach { call->
                     val fn=call.getJSONObject("function")
                     calls.getOrPut(call.optInt("index")){StringBuilder()}.append(fn.optString("arguments"))

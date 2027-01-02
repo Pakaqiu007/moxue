@@ -1,0 +1,5 @@
+# Keep the packaged classroom and its CSS input byte-identical on checkout.
+/classroom/style.css -text whitespace=cr-at-eol
+/classroom/index.html text eol=lf
+/apps/mobile/androidApp/src/main/assets/classroom/index.html -text whitespace=cr-at-eol
+/apps/mobile/androidApp/src/main/assets/classroom/NOTICE.txt text eol=lf

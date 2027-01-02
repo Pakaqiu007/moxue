@@ -38,7 +38,12 @@ internal class DeckPapers(private val db: SQLiteDatabase) {
             if (mode == "ai") {
                 val question = raw.deckText("question", 1200)
                 val explanation = raw.deckText("explanation", 2400)
-                require(question.isNotBlank() && explanation.isNotBlank())
+                val reviewNote=raw.deckText("reviewNote",240)
+                require(question.isNotBlank() && (explanation.isNotBlank() || reviewNote.isNotBlank()))
+                if(reviewNote.isNotBlank()){
+                    require(!raw.has("proof") && (!restoring || raw.optString("grade").isEmpty()))
+                    item.put("reviewNote",reviewNote)
+                }
                 item.put("question", question).put("hint", raw.deckText("hint", 400)).put("explanation", explanation)
             }
             if((restoring || focused) && raw.has("step")){
@@ -132,8 +137,12 @@ internal class DeckPapers(private val db: SQLiteDatabase) {
         "SELECT 1 FROM card_events WHERE card_id=? AND paper_id=? AND item_index=? AND kind='help' LIMIT 1",
         arrayOf(cardId,paperId,index.toString())).use { it.moveToFirst() }
 
+    fun isReference(id:String,index:Int) = id.isNotEmpty() &&
+        practiceItem(id,index)?.optString("reviewNote").orEmpty().isNotEmpty()
+
     fun rate(id: String, index: Int, cardId: String, grade: String, kind: String, expectedReview: String? = null) {
         requireItem(id, index, cardId)
+        require(!isReference(id,index))
         if (grade.isBlank()) return
         if (expectedReview != null && reviewId(Binding(cardId, id, index)) != expectedReview) throw DeckAlreadyRated()
         closeAttempts(id, index, cardId)

@@ -1,6 +1,7 @@
 import {compose,locator,modes} from './studio.js'
 import {normalizeMath,shieldMath} from './math.js'
 import {physicsMath} from './physics.js'
+import {cleaned,readableFields,classroomText} from './readable.js'
 import {guide,sourceRules,diagnosis,analyse,reviewStart,learning} from './learning.js'
 import {marked} from 'marked'
 import purify from 'dompurify'
@@ -379,18 +380,22 @@ function render(){
       }else md(item,analyse(b.text).body)
       study.cite(item.lastElementChild,q?.refMeta)
      }
-     if(b.error){el('div',item,'组件未运行 · '+b.error,'error');el('pre',item,b.source)}
+     if(b.error){
+      const text=readableFields(b.source)
+      if(text)md(item,text)
+      el('small',item,'这处图示未完成')
+     }
     }catch{el('small',item,'此段内容无法安全显示')}
    }
    if(m.interrupted)el('small',item,'回答未完成 · 可重新生成')
    if(busy) return
    const actions=el('div',item,null,'bar actions')
-   if(!m.interrupted&&cur.messages[i-1]?.role==='user')button(actions,'收进错题卡',()=>study.collect(i))
-   if(!m.interrupted&&q?.attached)button(actions,'一键收题',async e=>{
+   if(cur.messages[i-1]?.role==='user')button(actions,'收进错题卡',()=>study.collect(i))
+   if(q?.attached)button(actions,'一键收题',async e=>{
     e.target.disabled=true
     try{await study.quickAnswer(i)}finally{e.target.disabled=false}
    })
-   if(m.mistake)el('small',item,'错因 · '+m.mistake+'  '+m.tags)
+   if(m.mistake)el('small',item,'模型判断 · '+m.mistake+'  '+m.tags)
    button(actions,'复制',()=>post('copy',{text:content(m)}))
    if(q?.refMeta?.length)button(actions,'追问',()=>study.pin(q.refMeta))
    else if(!record.local)button(actions,'追问',()=>quote(String(getSelection())||content(m)))
@@ -424,7 +429,8 @@ function renderStream(){
  const start=reviewStart(stream)
  const cleanText=(start<0?stream:stream.slice(0,start)).split(/\x60{3}(?:widget|interactive_widget)/)[0]
  node.replaceChildren()
- if(cleanText.trim())md(node,cleanText)
+ const display=classroomText(cleanText,turn?.q?.text,false)
+ if(display.trim())md(node,display)
  if(building){
   const sk=el('div',node,null,'widget-skeleton')
   el('span',sk,'','dot')
@@ -440,12 +446,18 @@ function finish(error=''){
  const known=Object.create(null)
  for(const m of tx.history)for(const b of m.parts||[])if(b.w)known[b.w.id]=b.w
  let answer=null
- if(stream.trim()&&(!error||!tx.replace)){
-  const {body,mistake,tags,question,problemType}=analyse(stream)
-  let parts=blocks(body.trim()?body:mistake?'已提取本次订正的错因。':reviewStart(stream)>=0?'没收到完整讲解，请核对题图后重试。':body,known)
+ if(cleaned(stream).trim()){
+  const visible=cleaned(stream)
+  const {body,mistake,tags,question,problemType,photoReview}=analyse(visible)
+  const readable=body.trim()?body:readableFields(visible)||mistake
+  let parts=blocks(readable,known).flatMap(b=>{
+   if(b.w)return [b]
+   const text=b.error?readableFields(b.source):classroomText(b.text,tx.q.text)
+   return text.trim()?[{text}]:[]
+  })
   if(answerStyle==='text'){
    parts=parts.filter(b=>b.text?.trim())
-   if(!parts.length&&!tx.replace)parts=[{text:'本次只返回了图形，已按纯文字设置隐藏。可以重新生成文字讲解。'}]
+   if(!parts.length&&!tx.replace&&readable.includes('widget'))parts=[{text:'本次只返回了图形，已按纯文字设置隐藏。可以重新生成文字讲解。'}]
   }else{
    if(answerStyle==='static'&&/(?:只|一张|一幅|一副|一个图)/.test(tx.q.text)){
     let seen=false
@@ -459,6 +471,7 @@ function finish(error=''){
   }
   if(parts.some(b=>b.w||b.text?.trim()||(!tx.replace&&b.error))){
    answer={role:'assistant',parts,mistake,tags,question,problemType}
+   if(tx.q.attached&&photoReview.verdict)answer.photoReview=photoReview
    if(error)answer.interrupted=true
    if(quotesSource(stream)){
     const stub={role:'assistant',parts:[{text:'此回答含原文，未写入历史。点上方引用可重新查看。'}]}
@@ -469,12 +482,13 @@ function finish(error=''){
  if(answer){
   if(tx.replace){
    const messages=[...tx.history,answer]
-   if(tx.fork){
+   if(error&&tx.before&&!tx.fork)messages[messages.length-2]=cur.messages[tx.history.length-1]
+   if(tx.fork||error&&tx.before){
     cur={...cur,id:uid(),title:tx.q.text.slice(0,22),messages}
     sessions.unshift(cur)
    }else cur.messages=messages
   }else cur.messages.push(answer)
-  notice(error?error+' · 回答未完成':tx.fork?'已另存为新对话，原对话仍在历史里':'回答已保存到本机')
+  notice(error?'已保留收到的回答，末尾可能不完整':tx.fork?'已另存为新对话，原对话仍在历史里':'回答已保存到本机')
  }else{
   notice((error||'没有收到有效内容')+(tx.replace&&tx.before?' · 已保留原回答':''))
  }

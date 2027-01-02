@@ -85,7 +85,11 @@ class InkTutorTest {
             val t = tutor(1) { bad }
             val expected = if ("\"step\":1,\"step\"" in bad || "\"step\":1.0" in bad || "\"step\":null" in bad)
                 InkError.BAD_JSON else InkError.INVALID_RESPONSE
-            assertEquals(bad,failed(expected),t.confirm(t.preview()))
+            val answer=t.confirm(t.preview())
+            if("summary" in bad){
+                val display=(answer as InkResult.Ready).report
+                assertTrue(display.incomplete && display.reference=="正确" && display.practiceStatus(v)==null)
+            } else assertEquals(bad,failed(expected),answer)
             assertEquals(1,t.budget.used)
         }
         for (bad in listOf("""{"status":"needs_review","reason":"layout","step":1}""",
@@ -143,15 +147,18 @@ class InkTutorTest {
         assertEquals(1,calls)
     }
 
-    @Test fun legacyHintProseNeverReachesDisplayOrCache() = runBlocking {
+    @Test fun legacyHintProseIsReferenceOnlyAndNeverCached() = runBlocking {
         val t = tutor(1) { hint.replace("提示","x＝4").replace("再想想","答案是四").replace("积分","完整解法") }
-        assertEquals(failed(InkError.NO_SPECIFIC_HINT),t.confirm(t.preview()))
+        val display=(t.confirm(t.preview()) as InkResult.Ready).report
+        assertTrue(display.reference.contains("x＝4") && display.incomplete && display.practiceStatus(v)==null)
         assertEquals(failed(InkError.BUDGET),t.prepare(request))
         val template = tutor(1) { balance }
         assertEquals(failed(InkError.NO_SPECIFIC_HINT),template.confirm(template.preview()))
         for (bad in listOf(balance.replace("balance","unrecognized"),balance.replace("\"balance\"","\"sign\",\"detail\":\"x=4\""))) {
             val other = tutor { bad }
-            assertEquals(failed(InkError.INVALID_RESPONSE),other.confirm(other.preview()))
+            val answer=other.confirm(other.preview())
+            if("x=4" in bad) assertTrue((answer as InkResult.Ready).report.reference.contains("x=4"))
+            else assertEquals(failed(InkError.INVALID_RESPONSE),answer)
         }
     }
 

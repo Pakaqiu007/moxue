@@ -435,7 +435,7 @@ class CoachCanvasLayoutTest {
             assertFalse("Error $err must not tell user to switch models: $msg", msg.contains("换模型"))
             assertNotNull("Diagnostic code should remain available on demand for $err", coachErrorDiagCode(err))
         }
-        assertEquals("回复格式异常，未能解析", coachErrorText(InkError.BAD_JSON, InkAction.NEXT_STEP))
+        assertEquals("没有收到可读回答，可重试", coachErrorText(InkError.BAD_JSON, InkAction.NEXT_STEP))
         assertTrue(coachErrorText(InkError.BLOCKED_HINT, InkAction.NEXT_STEP).contains("下一步"))
         assertTrue(coachErrorText(InkError.BLOCKED_HINT, InkAction.HINT).contains("分步提示"))
     }

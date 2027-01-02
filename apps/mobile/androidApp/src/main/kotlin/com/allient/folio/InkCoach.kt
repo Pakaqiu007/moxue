@@ -97,17 +97,26 @@ internal object InkCoachHooks {
         coachTransportFactory?.invoke(context) ?: teacherTransport(context)
 }
 
-internal enum class CoachBudgetMode(val key: String, val label: String, val limit: Int?, val detail: String) {
-    ManualLite("manual-lite", "本场最多 6 次", 6, "省流手动 · 每次看图需手动触发"),
-    StepCoach("step-coach", "本场最多 12 次", 12, "步进伴学 · 适合分步提示与纠错"),
-    DeepPractice("deep-practice", "手动伴学", null, "应用不限次数 · 服务商按实际用量计费"),
-    OfflineOnly("offline-only", "仅本机转写", 0, "不发图片，仅用本机离线识别（不评分）");
+internal enum class CoachBudgetMode(
+    val key: String,
+    val label: String,
+    val shortLabel: String,
+    val limit: Int?,
+    val detail: String,
+) {
+    DeepPractice("deep-practice", "不限次数", "不限", null, "手动触发，不设上限"),
+    ManualLite("manual-lite", "最多 6 次", "6次", 6, "本场最多请求 6 次"),
+    StepCoach("step-coach", "最多 12 次", "12次", 12, "本场最多请求 12 次"),
+    OfflineOnly("offline-only", "仅离线转写", "仅转写", 0, "不发图片，仅本机转写");
 
     companion object {
         const val PREF_KEY = "inkCoachBudgetMode"
         fun of(key: String?) = entries.firstOrNull { it.key == key } ?: DeepPractice
     }
 }
+
+private const val RANGE_CHANGED = "画面已变化，请重新确定发送范围"
+private const val RANGE_UNAVAILABLE = "当前纸面不可用，请重新确定范围"
 
 internal sealed interface AreaResolution {
     data class Ready(val area: InkRect) : AreaResolution
@@ -958,24 +967,28 @@ internal class InkCoachState(
         preferences.getString(CoachHintStyle.PREFERENCE, null)))
         private set
 
-    var lightCorrections by mutableStateOf(preferences.getBoolean("coachInlineCorrections", false))
-        private set
-
-    fun toggleCorrectionStyle() {
-        detailDialogOpen = false
-        lightCorrections = !lightCorrections
-        preferences.edit().putBoolean("coachInlineCorrections", lightCorrections).apply()
-    }
+    /** Unified with [hintStyle]: paper mode uses clean inline annotations; card mode opens draggable cards. */
+    val lightCorrections: Boolean get() = hintStyle == CoachHintStyle.SKYDIVE
 
     fun chooseHintStyle(value: CoachHintStyle) {
         if (hintStyle != value) {
             cardCustomPosFrac = null
             hintStyle = value
-            preferences.edit().putString(CoachHintStyle.PREFERENCE, value.key).apply()
+            preferences.edit()
+                .putString(CoachHintStyle.PREFERENCE, value.key)
+                .putBoolean("coachInlineCorrections", value == CoachHintStyle.SKYDIVE)
+                .apply()
         }
-        // The selected question, cached report, displayed level and usage are shared.
-        hintCardExpanded = false
-        hintSideSheetDismissed = false
+        val active = report?.takeIf { it.version.question == currentVersion().question }
+        if (value == CoachHintStyle.PICTURE) {
+            hintSideSheetDismissed = false
+            if (active?.action in setOf(InkAction.HINT, InkAction.NEXT_STEP)) hintCardExpanded = true
+            if (active?.action == InkAction.CHECK) detailDialogOpen = true
+        } else {
+            hintCardExpanded = false
+            hintSideSheetDismissed = false
+            detailDialogOpen = false
+        }
     }
     var insertingDiagram by mutableStateOf(false)
     var insertingSolutionImage by mutableStateOf(false)
@@ -1021,6 +1034,11 @@ internal class InkCoachState(
     val errorStage: String get() = coachActionShortStage(lastAction)
 
     private var requestedArea: Pair<InkRect, Float>? = null
+    var lastExactSelection = false
+        private set
+    var rangeNotice by mutableStateOf<String?>(null)
+        private set
+    val canRefreshRange get() = status == RANGE_CHANGED || status == RANGE_UNAVAILABLE
     private var aidQuestion=""
     private var aidStage=""
     private var aidedPractice=""
@@ -1110,8 +1128,8 @@ internal class InkCoachState(
 
     fun hasStem(): Boolean = stemText.isNotBlank()
 
-    fun currentRegionStem(): InkStem =
-        InkStem.Region(contextText = stemText.trim().take(6000).takeIf { it.isNotBlank() })
+    fun currentRegionStem() =
+        InkStem.Region(contextText = stemText.trim().take(6000).takeIf { !stemAutoBound && it.isNotBlank() })
 
     fun recordStrokeStarted(strokeId: String, timestampMs: Long) {
         startedMs[strokeId] = timestampMs
@@ -1385,6 +1403,11 @@ internal class InkCoachState(
                 activePractice = p.copy(area = rect, questionId = next)
             else detachPractice()
         }
+        if (p == null && (stemAutoBound || answerArea != null || lastUsedArea != null || requestedArea != null)) {
+            stemText = ""
+            stemLabel = ""
+            stemAutoBound = false
+        }
         answerArea = rect
         lastUsedArea = rect
         questionId = next
@@ -1444,43 +1467,26 @@ internal class InkCoachState(
 
     fun clearArea() = setArea(null)
 
-    /**
-     * Resolves the capture region without ever silently expanding an off-screen boxed region
-     * or clipping half a question when partially scrolled.
-     */
+    // The floating cards can live in the other pane. Only the active paper supplies bounds.
+    internal var capturePane: CoachPane? = null
+
+    internal fun frame(view: InkCanvasView): CoachFrame? = capturePane?.takeIf {
+        it.view === view && it.side == activeSide && it.page.id == activePageId && view.coachPainter === painter
+    }?.frame()
+
     internal fun resolveAreaStatus(view: InkCanvasView, overlayOrigin: Offset): AreaResolution {
-        val clip = android.graphics.Rect()
-        if (!view.isAttachedToWindow || !view.getLocalVisibleRect(clip) || clip.isEmpty) return AreaResolution.Unavailable
-        val xy = IntArray(2)
-        view.getLocationInWindow(xy)
-        val left = xy[0] - overlayOrigin.x
-        val top = xy[1] - overlayOrigin.y
-        val vp = view.inkViewport(left, top)
-        val raw = vp.document(InkRect(
-            left + clip.left, top + clip.top, left + clip.right, top + clip.bottom,
-        ))
-        val visible = if (view.infiniteCanvas) raw else raw.clip(InkRect(0f, 0f, 1f, 1f)) ?: return AreaResolution.Unavailable
-        val boxed = answerArea ?: return AreaResolution.Ready(visible)
-        val selected = boxed.clip(visible)
-        val visibleRatio = if (selected == null) 0f else {
-            (selected.width * selected.height) / (boxed.width * boxed.height).coerceAtLeast(1e-6f)
-        }
-        // If boxed area has scrolled mostly off-screen (<25% visible), ask the user explicitly!
-        if (visibleRatio < 0.25f) {
-            return AreaResolution.Offscreen(boxed = boxed, visible = visible)
-        }
-        // Keep the FULL boxed document region intact (NotebookRenderer renders document data, never clips half a question).
-        return AreaResolution.Ready(boxed)
+        if (capturePane?.origin != overlayOrigin) return AreaResolution.Unavailable
+        return frame(view)?.resolve(answerArea) ?: AreaResolution.Unavailable
     }
 
-    private fun requestVersion(area: InkRect, aspect: Float): InkVersion {
+    private fun requestVersion(area: InkRect, aspect: Float, preserve: Boolean = false): InkVersion {
         val next = area to aspect
         val previous = requestedArea?.first
         if (previous != null && requestedArea != next) {
-            if (answerArea == null && previous.clip(area) == null) {
+            if (!preserve && answerArea == null && previous.clip(area) == null) {
                 questionId = UUID.randomUUID().toString()
                 invalidate()
-            } else if (answerArea != null && previous != area) {
+            } else if (!preserve && answerArea != null && previous != area) {
                 invalidate()
             } else {
                 // Viewport zoomed/panned over the same overlapping problem in sweep mode: advance revision
@@ -1517,6 +1523,7 @@ internal class InkCoachState(
         forceSolve: Boolean = false,
         continuing: Boolean = false,
         exactSelection: Boolean = false,
+        previewOnly: Boolean = false,
     ) {
         if (runningJob?.isActive == true || archiving || insertingDiagram || insertingSolutionImage) return
         if (view == null || view.width <= 0 || view.height <= 0 || page.id != activePageId) {
@@ -1554,7 +1561,13 @@ internal class InkCoachState(
             status = null
             return
         }
-        val area = previous?.anchor ?: when (val resolved = resolveAreaStatus(view, overlayOrigin)) {
+        val frame = frame(view)
+        if (frame == null || view.hasPendingEdits) {
+            status = RANGE_UNAVAILABLE
+            return
+        }
+        val anchor = previous?.anchor ?: answerArea
+        val area = when (val resolved = frame.resolve(anchor)) {
             is AreaResolution.Ready -> resolved.area
             is AreaResolution.Offscreen -> {
                 offscreenPrompt = OffscreenAreaPrompt(action = action, boxed = resolved.boxed, visible = resolved.visible, isOffline = false)
@@ -1568,8 +1581,15 @@ internal class InkCoachState(
                 return
             }
         }
-        val follow = continuing || (!exactSelection && (action == InkAction.NEXT_STEP || action == InkAction.CHECK) &&
-            answerArea != null && currentPractice() == null)
+        val clipped = anchor != null && area != anchor
+        lastExactSelection = exactSelection
+        rangeNotice = when {
+            clipped -> "原框已保留，本次只发当前可见部分。"
+            previewOnly -> "画面已更新，请确认新的发送范围。"
+            else -> null
+        }
+        val follow = answerArea != null && !exactSelection && currentPractice() == null &&
+            (continuing || action == InkAction.NEXT_STEP || action == InkAction.CHECK)
         val shape = view.pageShape
         val snapshotPage = page.copy(
             // flushInput can publish a stroke before the next Compose update.
@@ -1580,14 +1600,17 @@ internal class InkCoachState(
             blocks = page.blocks.toList(),
         )
         val times = startedMs.toMap()
-        val initialVersion = if (follow) currentVersion() else requestVersion(area, shape)
-        val stem = currentRegionStem()
+        val oldArea = requestedArea?.first ?: lastUsedArea
+        val initialVersion = if (follow || continuing) currentVersion() else requestVersion(area, shape, clipped || previewOnly)
+        val stem = if (currentPractice() == null && (clipped || answerArea == null && oldArea != null && oldArea != area))
+            InkStem.Region() else currentRegionStem()
         runningJob?.cancel()
         error = null
         needsReview = null
         offlineResult = null
         preview = null
-        val directSend = !needsPreview() && !exactSelection
+        // An explicit supplement might be from an earlier question. Show it in full before sending.
+        val directSend = !needsPreview() && !exactSelection && !clipped && !previewOnly && stem.contextText == null
         status = if (directSend) {
             when (action) {
                 InkAction.SOLVE -> "正在扫屏解答…"
@@ -1613,12 +1636,12 @@ internal class InkCoachState(
                 val (capture, uncertain) = if (!follow || currentPractice() != null || view.infiniteCanvas) area to false
                 else withContext(Dispatchers.Default) {
                     var ambiguous = false
-                    val bounds = nextStepArea(snapshotPage, area, shape, appContext.filesDir) { ambiguous = true }
+                    val bounds = nextStepArea(snapshotPage, area, shape, appContext.filesDir, frame.visible) { ambiguous = true }
                     bounds to ambiguous
                 }
                 if (runningJob !== activeJob || initialVersion != currentVersion()) return@launch
                 // A changing continuation is still the same question. Never revive an old preview.
-                val version = if (follow) {
+                val version = if (follow || continuing) {
                     revision++
                     tutor.invalidate(revision)
                     requestedArea = capture to shape
@@ -1646,7 +1669,16 @@ internal class InkCoachState(
                 }
                 sheetSteps = snapshot.steps
                 syncBudget()
-                val res = tutor.prepare(InkRequest(version, action, stem, forceSolve = forceSolve, scan = scan))
+                val res = tutor.prepare(InkRequest(version, action, stem, forceSolve = forceSolve, scan = scan,
+                    canSendRegion = { actual ->
+                        checkCoachFrame {
+                            actual == capture && actual.clip(frame.visible) == actual && version == currentVersion() &&
+                                this@InkCoachState.frame(view) == frame && !view.writing && !view.hasPendingEdits &&
+                                view.strokes == snapshotPage.strokes && view.layers == snapshotPage.layers &&
+                                view.images == snapshotPage.images && view.texts == snapshotPage.texts &&
+                                view.blocks == snapshotPage.blocks
+                        }
+                    }))
                 if (runningJob !== activeJob) return@launch
                 if (directSend && !uncertain && res is InkResult.Preview) {
                     syncBudget()
@@ -1679,6 +1711,15 @@ internal class InkCoachState(
             return
         }
         preview = null
+        val pane = capturePane
+        val area = requestedArea?.first
+        if (pane != null && area != null && item.request.canSendRegion?.invoke(area) == false) {
+            // The click confirmed the previous image only. Re-render locally without a second POST.
+            trigger(item.request.action, pane.page, pane.view, pane.origin, scope,
+                forceSolve = item.request.forceSolve, continuing = retryScan,
+                exactSelection = lastExactSelection, previewOnly = true)
+            return
+        }
         error = null
         needsReview = null
         status = when (item.request.action) {
@@ -1854,7 +1895,7 @@ internal class InkCoachState(
                     }
                     InkAction.HINT, InkAction.NEXT_STEP -> {
                         hintSideSheetDismissed = false
-                        hintCardExpanded = continued
+                        hintCardExpanded = continued || hintStyle == CoachHintStyle.PICTURE || res.report.reference.isNotBlank()
                         val hintOverlay = res.report.overlays.firstOrNull()
                         if (hintOverlay != null) {
                             val key = HintProgressKey(res.report.version, res.report.action, hintOverlay.box.step)
@@ -1870,6 +1911,7 @@ internal class InkCoachState(
                         val first = res.report.firstError
                         focusedStep = first?.box?.step
                         selectedCheckStep = first?.box?.step
+                        if (hintStyle == CoachHintStyle.PICTURE) detailDialogOpen = true
                         val checkState = res.report.checkState ?: InkCheckState.INSUFFICIENT
                         status = when {
                             res.cached -> "已复用本轮检查（0 次看图）"
@@ -1879,7 +1921,12 @@ internal class InkCoachState(
                         }
                     }
                 }
-                if (res.report.incomplete) status = "仅显示已收全的部分 · 未完整核对"
+                if (res.report.incomplete) status = "部分内容仅供参考"
+                if (res.report.reference.isNotBlank()) {
+                    status=null
+                    detailDialogOpen=res.report.action==InkAction.CHECK
+                    if(res.report.action==InkAction.NEXT_STEP || res.report.action==InkAction.HINT)hintCardExpanded=true
+                }
             }
             is InkResult.Offline -> {
                 if (res.version != currentVersion()) return
@@ -1897,6 +1944,7 @@ internal class InkCoachState(
                 )
                 if (!keepExisting) report = null
                 if (res.error != InkError.STALE) error = res.error
+                else status = RANGE_CHANGED
             }
         }
         syncBudget()
@@ -1909,11 +1957,19 @@ internal class InkCoachState(
         val area=(resolveAreaStatus(view,origin) as? AreaResolution.Ready)?.area
         if(area==null){status="请先让题目完整可见";return}
         val now=currentVersion()
-        val valid=report?.takeIf { it.version==now }
-        val problem=valid?.stem?.takeIf { it.isNotBlank() }?:stemText.trim()
+        // Only carry the material that belongs to this exact capture, never stale text after panning.
+        // 教下一步 may have extended the submitted image below the still-visible question box.
+        val bound=lastUsedArea==area || lastScan?.let { it.question==now.question && it.anchor==area }==true
+        val valid=report?.takeIf { bound && it.version==now && !reportStale }
+        val hint=valid?.overlays?.firstOrNull { it.type==InkTip.HINT }
+        val clue=if(valid!=null && hint!=null){
+            val level=hintLevelFor(now,valid.action,hint.box.step,hint.hintCount)
+            "已看提示 · "+hint.hintAt(level)
+        }else valid?.check?.evidence?.takeIf { it.isNotBlank() } ?: valid?.reference.orEmpty()
+        val problem=valid?.stem?.takeIf { it.isNotBlank() } ?: stemText.trim().takeIf { bound && !stemAutoBound }.orEmpty()
         val source=page.copy(strokes=view.strokes.toList())
         val shape=view.pageShape
-        val aid=currentAid()
+        val aid=if(bound)currentAid() else ""
         val observation=when{
             valid?.checkState==InkCheckState.UNANSWERED -> "未见作答 · 待核对"
             aid.isNotEmpty() -> "看过提示或解答 · 待核对"
@@ -1929,7 +1985,7 @@ internal class InkCoachState(
                 val q=now.question
                 val card=jo("question" to problem.ifBlank { "待核对题图 · 请查看背面原图" },
                     "problemType" to valid?.archive?.problemType.orEmpty(),"aid" to aid,"observation" to observation,
-                    "answer" to valid?.check?.evidence.orEmpty(),"origin" to jo("noteId" to q.noteId,"pageId" to q.pageId,
+                    "tags" to hint?.knowledgeTag.orEmpty().take(150),"answer" to clue.take(6000),"origin" to jo("noteId" to q.noteId,"pageId" to q.pageId,
                         "questionId" to q.questionId,"pageIndex" to -1,
                         "area" to org.json.JSONArray(listOf(area.left,area.top,area.right,area.bottom))),
                     "images" to org.json.JSONArray().put(jo("src" to photo,"back" to true)))
@@ -1938,7 +1994,7 @@ internal class InkCoachState(
                 }
                 if(now==currentVersion()){
                     archivedCardId=id;archivedRevision=now.revision
-                    status="已收藏 · 未判错，可稍后补记"
+                    status="已收藏 · 可补记错因"
                     onSaved(id)
                 }
             }catch(e:CancellationException){throw e}
@@ -1969,7 +2025,7 @@ internal class InkCoachState(
                 if (currentVersion() == version) {
                     archivedRevision = version.revision
                     archivedCardId = id
-                    status = "已归档错题"
+                    status = "已收题 · 已保存错步与订正"
                     if (report === current) onArchived(id)
                 }
             } catch (e: CancellationException) {
@@ -2022,10 +2078,10 @@ internal fun coachErrorText(error: InkError, action: InkAction? = null): String 
     InkError.RATE_LIMIT -> "服务商限流或额度不足，请稍后再试"
     InkError.PROVIDER_BUSY -> "服务繁忙，请稍后再试"
     InkError.NO_REPLY -> "这次没有收到正文，请稍后重试"
-    InkError.INCOMPLETE -> "回复中断，未读到完整步骤"
+    InkError.INCOMPLETE -> "回复中断，尚无正文"
     InkError.REFUSED -> "模型未作答该区域，请核对选区后重试"
     InkError.BAD_ENVELOPE -> "接口格式不符，请检查模型配置"
-    InkError.BAD_JSON -> "回复格式异常，未能解析"
+    InkError.BAD_JSON -> "没有收到可读回答，可重试"
     InkError.BAD_STEM -> "未读出题目，请重框或补充文字"
     InkError.STEP_MISMATCH -> "坐标或步骤不符，请重框区域"
     InkError.BLOCKED_HINT -> if (action == InkAction.NEXT_STEP) {
@@ -2034,7 +2090,7 @@ internal fun coachErrorText(error: InkError, action: InkAction? = null): String 
         "没有可用的分步提示"
     }
     InkError.NO_SPECIFIC_HINT -> "未收到具体提示"
-    InkError.INVALID_RESPONSE -> "这次回复缺少必要步骤信息，请重试或核对框选区域"
+    InkError.INVALID_RESPONSE -> "没有收到可读回答，可重试"
     InkError.OFFLINE_UNAVAILABLE -> "本机离线识别暂无结果（缺手写包或字迹过淡），未联网"
 }
 
@@ -2440,6 +2496,10 @@ internal fun InkCoachOverlayLayer(
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val current = coach.currentVersion()
+    SideEffect {
+        coach.capturePane = if (view != null && page != null)
+            CoachPane(view, page, coach.activeSide, overlayOrigin, containerSize) else null
+    }
     val activeReport = coach.report?.takeIf { it.version.question == current.question }
     val reportVersion = activeReport?.version ?: current
     val activeReview = coach.needsReview?.takeIf { it.review.version == current }
@@ -2671,7 +2731,7 @@ internal fun InkCoachCapsule(
     var moreModesMenu by remember { mutableStateOf(false) }
     fun retryLast() {
         if (coach.retryScan) coach.continueScan(page, view, overlayOrigin, scope)
-        else coach.trigger(coach.lastAction ?: InkAction.HINT, page, view, overlayOrigin, scope)
+        else coach.trigger(coach.lastAction ?: InkAction.HINT, page, view, overlayOrigin, scope, exactSelection = coach.lastExactSelection)
     }
 
     LaunchedEffect(coach.open, budgetMenu) {
@@ -2697,7 +2757,7 @@ internal fun InkCoachCapsule(
     val hasCheckErrors = isCheckReport && checkState == InkCheckState.ERRORS && validReport.overlays.isNotEmpty()
     val hasCheckSummaryDetail = isCheckReport && (hasCheckErrors || !validReport.check?.evidence.isNullOrBlank() || checkState == InkCheckState.INSUFFICIENT || checkState == InkCheckState.UNANSWERED)
     val canArchiveNow = validReport?.canArchive(current) == true && activeReview == null
-    val practiceStatusNow = validReport?.practiceStatus(current)
+    val practiceStatusNow = validReport?.practiceStatus(current)?.takeIf { activeReview==null && coach.currentPractice()?.item?.reviewNote.isNullOrBlank() }
     val archived = coach.archivedRevision == current.revision
     var memoryCard by remember { mutableStateOf<String?>(null) }
     memoryCard?.let { id->CauseDialog(id,{memoryCard=null},{onArchived(id)}) }
@@ -2903,43 +2963,63 @@ internal fun InkCoachCapsule(
                         DropdownMenu(
                             expanded = budgetMenu,
                             onDismissRequest = { budgetMenu = false },
-                            modifier = Modifier.semantics { testTagsAsResourceId = true },
+                            modifier = Modifier.widthIn(min = 248.dp, max = 286.dp).semantics { testTagsAsResourceId = true },
                         ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (offlineOnly) "仅本机转写 · 不发图片" else "本场已请求 ${coach.budget.used} 次 · 含失败请求",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = FolioColors.Muted,
-                                    )
-                                },
-                                enabled = false,
-                                onClick = {},
-                            )
-                            DropdownMenuItem(
-                                text = { Text("纠错样式 · " + if (coach.lightCorrections) "贴行批注" else "原版批注", fontSize = 13.sp) },
-                                modifier = Modifier.testTag("coach-style-correction"),
-                                onClick = { coach.toggleCorrectionStyle(); budgetMenu = false },
-                            )
-                            CoachBudgetMode.entries.sortedBy { if (it == CoachBudgetMode.DeepPractice) 0 else 1 }.forEach { mode ->
-                                val picked = mode == coach.budgetMode
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text((if (picked) "✓ " else "") + mode.label, fontSize = 13.sp, fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal)
-                                            Text(mode.detail, fontSize = 11.sp, color = FolioColors.Muted)
-                                        }
-                                    },
-                                    onClick = {
-                                        budgetMenu = false
-                                        coach.chooseBudgetMode(mode)
-                                    },
-                                )
+                            // 1. Quiet one-line session status
+                            val usageText = when {
+                                offlineOnly -> "当前仅使用本机转写"
+                                coach.budget.limit != null -> "本场已用 ${coach.budget.used} / ${coach.budget.limit} 次"
+                                else -> "本场已用 ${coach.budget.used} 次"
                             }
-                            HorizontalDivider(color = ChromeLine)
+                            Text(
+                                usageText,
+                                fontSize = 11.5.sp,
+                                color = FolioColors.Muted,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+
+                            // 2. Unified display style (2-choice segmented pills)
                             Column(
-                                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text("展示方式", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = FolioColors.Muted)
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    CoachHintStyle.entries.forEach { style ->
+                                        val chosen = style == coach.hintStyle
+                                        Surface(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(30.dp)
+                                                .testTag("coach-style-${style.key}")
+                                                .clickable {
+                                                    coach.chooseHintStyle(style)
+                                                    budgetMenu = false
+                                                },
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = if (chosen) FolioColors.AccentSoft else FolioColors.SurfaceRaised,
+                                            border = BorderStroke(1.dp, if (chosen) FolioColors.SageStrong else ChromeLine),
+                                        ) {
+                                            Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    style.label,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (chosen) FolioColors.SageText else ChromeInk,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3. Thinking effort (5-choice compact pills)
+                            Column(
+                                Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                 verticalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Text(
@@ -2949,13 +3029,14 @@ internal fun InkCoachCapsule(
                                     color = FolioColors.Muted,
                                 )
                                 Row(
+                                    Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     ThinkingEffort.entries.forEach { preset ->
                                         val picked = preset == coach.thinkingEffort
                                         Surface(
                                             modifier = Modifier
+                                                .weight(1f)
                                                 .height(28.dp)
                                                 .testTag("coach-thinking-effort-${preset.key}")
                                                 .clickable {
@@ -2966,7 +3047,7 @@ internal fun InkCoachCapsule(
                                             color = if (picked) FolioColors.AccentSoft else FolioColors.SurfaceRaised,
                                             border = BorderStroke(1.dp, if (picked) FolioColors.SageStrong else ChromeLine),
                                         ) {
-                                            Box(Modifier.padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+                                            Box(contentAlignment = Alignment.Center) {
                                                 Text(
                                                     preset.label,
                                                     fontSize = 11.5.sp,
@@ -2979,24 +3060,56 @@ internal fun InkCoachCapsule(
                                     }
                                 }
                             }
-                            HorizontalDivider(color = ChromeLine)
-                            CoachHintStyle.entries.forEach { style ->
-                                val chosen = style == coach.hintStyle
-                                DropdownMenuItem(
-                                    text = {
-                                        Text((if (chosen) "✓  " else "　 ") + "提示样式 · " + style.label,
-                                            color = if (chosen) FolioColors.SageText else ChromeInk,
-                                            fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
-                                            fontSize = 13.sp)
-                                    },
-                                    modifier = Modifier.testTag("coach-style-${style.key}"),
-                                    onClick = {
-                                        coach.chooseHintStyle(style)
-                                        budgetMenu = false
-                                    },
+
+                            // 4. Request mode (4-choice compact pills instead of 4 giant rows)
+                            Column(
+                                Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    "请求模式 · ${coach.budgetMode.detail}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = FolioColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    CoachBudgetMode.entries.forEach { mode ->
+                                        val picked = mode == coach.budgetMode
+                                        Surface(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(28.dp)
+                                                .testTag("coach-budget-${mode.key}")
+                                                .clickable {
+                                                    coach.chooseBudgetMode(mode)
+                                                    budgetMenu = false
+                                                },
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = if (picked) FolioColors.AccentSoft else FolioColors.SurfaceRaised,
+                                            border = BorderStroke(1.dp, if (picked) FolioColors.SageStrong else ChromeLine),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    mode.shortLabel,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (picked) FolioColors.SageText else ChromeInk,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            HorizontalDivider(color = ChromeLine)
+
+                            HorizontalDivider(Modifier.padding(vertical = 3.dp), color = ChromeLine)
+
+                            // 5. Preview confirmation toggle & essential actions
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -3004,20 +3117,15 @@ internal fun InkCoachCapsule(
                                         fontSize = 13.sp,
                                     )
                                 },
+                                modifier = Modifier.height(38.dp),
                                 onClick = {
                                     budgetMenu = false
                                     coach.togglePreview()
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("本机离线识别（仅转写 · 不耗次数）", fontSize = 13.sp) },
-                                onClick = {
-                                    budgetMenu = false
-                                    coach.triggerOffline(page, view, overlayOrigin, scope)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (coach.answerArea != null) "重框单题区域" else "框选单题区域", fontSize = 13.sp) },
+                                text = { Text(if (coach.answerArea != null) "重框单题" else "框选单题", fontSize = 13.sp) },
+                                modifier = Modifier.height(38.dp),
                                 onClick = {
                                     budgetMenu = false
                                     view?.flushInput()
@@ -3026,7 +3134,8 @@ internal fun InkCoachCapsule(
                             )
                             if (coach.answerArea != null) {
                                 DropdownMenuItem(
-                                    text = { Text("恢复默认可见纸面", fontSize = 13.sp) },
+                                    text = { Text("切回全屏扫屏", fontSize = 13.sp) },
+                                    modifier = Modifier.height(38.dp),
                                     onClick = {
                                         budgetMenu = false
                                         coach.setArea(null)
@@ -3034,7 +3143,8 @@ internal fun InkCoachCapsule(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text(if (coach.hasStem()) "编辑补充文字（${coach.stemLabel.take(10)}）" else "补充文字题干（可选）", fontSize = 13.sp) },
+                                text = { Text(if (coach.hasStem()) "编辑文字题干（${coach.stemLabel.take(8)}）" else "补充文字题干", fontSize = 13.sp) },
+                                modifier = Modifier.height(38.dp),
                                 onClick = {
                                     budgetMenu = false
                                     coach.pendingAction = null
@@ -3043,13 +3153,18 @@ internal fun InkCoachCapsule(
                             )
                             DropdownMenuItem(
                                 text = { Text("模型设置", fontSize = 13.sp) },
+                                modifier = Modifier.height(38.dp),
                                 onClick = {
                                     budgetMenu = false
                                     onOpenSettings()
                                 },
                             )
+
+                            HorizontalDivider(Modifier.padding(vertical = 2.dp), color = ChromeLine)
+
                             DropdownMenuItem(
                                 text = { Text("退出伴学", fontSize = 13.sp, color = FolioColors.Danger) },
+                                modifier = Modifier.height(38.dp),
                                 onClick = {
                                     budgetMenu = false
                                     coach.cancelRunning()
@@ -3072,8 +3187,18 @@ internal fun InkCoachCapsule(
             }
 
             val secondaryStrips: @Composable () -> Unit = {
-            // Contextual secondary action bar for active mode
-            val showHintNext = hintOverlay != null && activeHintAction != null && hintCur < hintMax
+            if(validReport?.action==InkAction.VISUAL && validReport.diagram==null && validReport.reference.isNotBlank()){
+                Surface(Modifier.fillMaxWidth().testTag("coach-text-answer"),shape=RoundedCornerShape(12.dp),
+                    color=FolioColors.Surface,border=BorderStroke(1.dp,ChromeLine)){
+                    Column(Modifier.heightIn(max=202.dp).verticalScroll(rememberScrollState()).padding(12.dp)){
+                        Text("图示说明",color=FolioColors.Muted,fontSize=11.sp)
+                        CoachFormulaText(validReport.reference,fontSize=13.sp,color=FolioColors.Ink)
+                    }
+                }
+            }
+            // Contextual secondary action bar for active mode — compute from exact visible children so an empty strip is impossible.
+            val showHintNext = hintOverlay != null && activeHintAction != null && hintCur < hintMax &&
+                !coach.hintCardExpanded && (overflowSteps.isEmpty() || coach.hintSideSheetDismissed)
             val showHintCardToggle = hintOverlay != null && activeHintAction != null &&
                 ((overflowSteps.isNotEmpty() && coach.hintSideSheetDismissed) || (overflowSteps.isEmpty() && !coach.hintCardExpanded))
             val showReopenSolve = activeSolution != null && coach.solveCardDismissed
@@ -3081,13 +3206,17 @@ internal fun InkCoachCapsule(
             // AI writeback strictly gated by practiceStatus(current) — never on UNANSWERED / INSUFFICIENT / stale!
             val showAiWriteback = practice != null && practiceStatusNow != null &&
                 (!canArchiveNow || archived) && !coach.practiceWrittenBack
+            val showRecheckInsufficient = !checkStale && !busy && checkState == InkCheckState.INSUFFICIENT
+            val showCollectPending = !canArchiveNow && !archived && !busy &&
+                (coach.answerArea != null || activeReview != null || hasClearableResult)
+            val showClearBtn = hasClearableResult && !busy
             val showSecondaryBar = showHintNext || showHintCardToggle || showReopenSolve || showReopenVisual ||
-                hasCheckSummaryDetail || canArchiveNow || archived || showAiWriteback || coach.answerArea!=null || activeReview!=null || (hasClearableResult && !busy)
+                hasCheckSummaryDetail || showRecheckInsufficient || showCollectPending ||
+                canArchiveNow || archived || showAiWriteback || showClearBtn
 
             if (showSecondaryBar) {
                 SlimCoachStrip(testTag = "coach-context-strip") {
-                    if (showHintNext && hintOverlay != null && activeHintAction != null &&
-                        (!coach.hintCardExpanded && (overflowSteps.isEmpty() || coach.hintSideSheetDismissed))) {
+                    if (showHintNext) {
                         SlimLink("+再提示 ${hintCur + 1}/$hintMax", tag = "coach-hint-next-level") {
                             coach.advanceHintLevel(reportVersion, activeHintAction, hintOverlay.box.step, hintMax)
                         }
@@ -3131,17 +3260,17 @@ internal fun InkCoachCapsule(
                             coach.detailDialogOpen = !coach.detailDialogOpen
                         }
                     }
-                    if (!checkStale && !busy && checkState == InkCheckState.INSUFFICIENT) {
+                    if (showRecheckInsufficient) {
                         SlimLink("重新检查", tag = "coach-recheck-btn", color = FolioColors.Selection) {
                             coach.trigger(InkAction.CHECK, page, view, overlayOrigin, scope)
                         }
                     }
-                    if(!canArchiveNow && !archived && !busy){
+                    if (showCollectPending) {
                         SlimLink("收藏待核对",tag="coach-collect-pending"){
                             coach.collectPending(page,view,overlayOrigin,scope,onArchived)
                         }
                     }
-                    if(archived)SlimLink("记错因",tag="coach-cause"){memoryCard=coach.archivedCardId}
+                    if(archived)SlimLink(if(canArchiveNow)"查看错因" else "补记错因",tag="coach-cause"){memoryCard=coach.archivedCardId}
                     if (canArchiveNow) {
                         SlimLink(
                             label = if (archived) "已收进错题集" else if (coach.archiving) "保存中" else "收进错题集",
@@ -3152,11 +3281,11 @@ internal fun InkCoachCapsule(
                             val archive = validReport.archive ?: return@SlimLink
                             coach.archiveReport(ctx, scope) { cardId ->
                                 onArchived(cardId)
-                                if (practice != null && practice == coach.currentPractice() && !coach.practiceWrittenBack) {
+                                if (practice != null && practice.item.reviewNote.isEmpty() && practice == coach.currentPractice() && !coach.practiceWrittenBack) {
                                     coach.practiceWrittenBack = true
                                     onWriteBack(PracticeOutcome(practice.id, "needs_review", archive.summary, cardId, checked = practiceStatusNow == "needs_review", assisted=coach.practiceHelped(practice.id)))
                                 }
-                                Toast.makeText(ctx, "已收进错题集与薄弱点", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(ctx, "错步与订正已保存，可查看或改判", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -3172,7 +3301,7 @@ internal fun InkCoachCapsule(
                     } else if (archived) {
                         SlimLink("练一道同类题", tag = "coach-similar-btn", click = onOpenWeakPoints)
                     }
-                    if (hasClearableResult && !busy) {
+                    if (showClearBtn) {
                         SlimLink("清除", tag = "coach-clear-btn", color = FolioColors.Muted) { coach.clearAnnotations() }
                     }
                 }
@@ -3187,7 +3316,7 @@ internal fun InkCoachCapsule(
                     borderColor = FolioColors.Attention.copy(alpha = 0.55f),
                 ) {
                     Text(
-                        "框选题目已移出当前画面",
+                        "选区已移出",
                         fontSize = 11.5.sp,
                         color = FolioColors.Ink,
                         maxLines = 1,
@@ -3200,12 +3329,17 @@ internal fun InkCoachCapsule(
                         coach.offscreenPrompt = null
                         Toast.makeText(ctx, "已回到原框选题目，确认后可重新点击检查或提示", Toast.LENGTH_SHORT).show()
                     }
+                    SlimLink("重框", tag = "coach-offscreen-rebox-btn", color = FolioColors.Selection) {
+                        coach.offscreenPrompt = null
+                        coach.pendingAction = offscreen.action
+                        coach.selecting = CoachSelectKind.REGION
+                    }
                     SlimLink("改查当前画面", tag = "coach-switch-visible-btn", color = FolioColors.SageText) {
                         coach.clearArea()
                         if (offscreen.isOffline) {
                             coach.triggerOffline(page, view, overlayOrigin, scope)
                         } else if (offscreen.action != null) {
-                            coach.trigger(offscreen.action, page, view, overlayOrigin, scope)
+                            coach.trigger(offscreen.action, page, view, overlayOrigin, scope, previewOnly = true)
                         }
                     }
                     SlimLink("取消", tag = "coach-offscreen-cancel-btn", color = FolioColors.Muted) {
@@ -3250,6 +3384,11 @@ internal fun InkCoachCapsule(
                         )
                         if (coach.budget.busy) {
                             SlimLink("取消") { coach.cancelRunning() }
+                        } else if (coach.canRefreshRange && !busy) {
+                            SlimLink("预览当前", tag = "coach-refresh-preview") {
+                                coach.trigger(coach.lastAction ?: InkAction.HINT, page, view, overlayOrigin, scope,
+                                    continuing = coach.retryScan, exactSelection = coach.lastExactSelection, previewOnly = true)
+                            }
                         }
                     }
                 }
@@ -3358,7 +3497,7 @@ internal fun InkCoachCapsule(
                         borderColor = FolioColors.Attention.copy(alpha = 0.45f),
                     ) {
                         Text(
-                            "未配置视觉模型：暂仅支持本机转写（不评分）",
+                            "未配置视觉模型",
                             fontSize = 11.5.sp,
                             color = FolioColors.Ink,
                             maxLines = 1,
@@ -3373,7 +3512,8 @@ internal fun InkCoachCapsule(
                     // Clearly labeled as personal self-assessment, distinct from AI check verdict!
                     SlimCoachStrip(testTag = "coach-practice-banner") {
                         Text("变式练习 · ${practice.topic}", fontSize = 11.5.sp, color = FolioColors.SageText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        SlimLink("个人自评：已掌握", tag = "coach-practice-done-btn") {
+                        if(practice.item.reviewNote.isNotEmpty())Text("参考稿 · 不计掌握",fontSize=11.5.sp,color=FolioColors.Muted)
+                        else SlimLink("个人自评：已掌握", tag = "coach-practice-done-btn") {
                             coach.practiceWrittenBack = true
                             onWriteBack(PracticeOutcome(practice.id, "passed", "个人自评已完成手写练习"))
                         }
@@ -3382,17 +3522,10 @@ internal fun InkCoachCapsule(
             }
             }
 
-            if (this@BoxWithConstraints.maxWidth >= 855.dp && LocalDensity.current.fontScale <= 1.08f) {
-                // A fixed primary column keeps button hit targets still when the result
-                // arrives. Use the remaining top row instead of covering the exam header.
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.width(546.dp), contentAlignment = Alignment.TopCenter) { primaryBar() }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { secondaryStrips() }
-                }
-            } else {
-                primaryBar()
-                secondaryStrips()
-            }
+            // Always stack primary capsule and secondary/status strips cleanly centered so
+            // secondary buttons (e.g. 查看错因 / 练一道同类题 / 状态提示) never squeeze or clip on tablets.
+            primaryBar()
+            secondaryStrips()
         }
     }
 
@@ -3599,7 +3732,7 @@ internal fun InkCoachFloatingCards(
     val defaultMaxCardH = (containerH * heightCapRatio).coerceAtLeast(with(density) { 210.dp.toPx() }).coerceAtMost((containerH - marginPx * 2f).coerceAtLeast(180f))
     val capsuleFootprint = remember(containerW, containerH, capsuleTopPx, density) {
         val cw = min(with(density) { 540.dp.toPx() }, containerW - marginPx * 2f)
-        val ch = with(density) { (if (containerWDp >= 968f && fontScale <= 1.08f) 44.dp else 82.dp).toPx() }
+        val ch = with(density) { 82.dp.toPx() }
         val cl = (containerW - cw) * 0.5f
         ScreenRect(cl, capsuleTopPx, cl + cw, capsuleTopPx + ch)
     }
@@ -3769,6 +3902,7 @@ internal fun InkCoachFloatingCards(
                 CoachSolveResultCard(
                     solution = sol,
                     stem = validReport.stem,
+                    incomplete = validReport.incomplete,
                     complexMath = complexMath,
                     narrow = cardWidthDp < 270f,
                     insertingImage = coach.insertingSolutionImage,
@@ -3867,7 +4001,7 @@ internal fun InkCoachFloatingCards(
                     scanning = coach.scanning,
                     notice = coach.scanNotice ?: when {
                         coach.retryScan && (coach.error != null || coach.needsReview != null) -> "仍是上次提示 · 可重试"
-                        validReport.incomplete -> "仅显示已收全的步骤"
+                        validReport.incomplete -> "回复未完整 · 已保留已收到的内容"
                         else -> null
                     },
                     onScan = {
@@ -3970,6 +4104,7 @@ private fun CoachSolveResultCard(
     narrow: Boolean,
     solution: InkSolution,
     stem: String = "",
+    incomplete: Boolean = false,
     complexMath: Boolean = false,
     insertingImage: Boolean = false,
     initialScrollPx: Int = 0,
@@ -4092,6 +4227,14 @@ private fun CoachSolveResultCard(
                         "要点：${solution.keyPoints.joinToString(" · ")}",
                         fontSize = 11.5.sp,
                         color = FolioColors.Muted,
+                    )
+                }
+                if (incomplete) {
+                    Text(
+                        "回复未完整 · 已保留已收到的部分，可点击重试补充",
+                        fontSize = 11.sp,
+                        color = FolioColors.Attention,
+                        modifier = Modifier.testTag("coach-solve-incomplete-notice"),
                     )
                 }
             }
@@ -4388,14 +4531,17 @@ private fun CoachCheckInspectorCard(
         if (ordered.isEmpty()) -1
         else ordered.indexOfFirst { it.box.step == selectedStep }.takeIf { it >= 0 } ?: 0
     }
+    val firstLocated = first?.takeIf { !it.box.regionOnly }
     val titleText = when {
-        first != null -> "检查纠错详情 · 优先修正第 ${first.box.step} 处"
+        firstLocated != null -> "检查纠错详情 · 优先修正第 ${firstLocated.box.step} 处"
+        first != null -> "检查纠错详情 · 参考批注（未定位具体行）"
         canPass -> "检查纠错详情 · AI 已核对所示作答"
         state == InkCheckState.UNANSWERED -> "检查纠错详情 · 还没看到作答"
         else -> "检查纠错详情 · 核验不足"
     }
     val dotColor = when {
-        first != null -> FolioColors.DangerStrong
+        firstLocated != null -> FolioColors.DangerStrong
+        first != null -> FolioColors.Attention
         canPass -> FolioColors.Online
         state == InkCheckState.UNANSWERED -> FolioColors.Muted
         else -> FolioColors.Attention
@@ -4424,6 +4570,20 @@ private fun CoachCheckInspectorCard(
                 SlimLink("关闭", tag = "coach-check-close-btn", color = FolioColors.Muted, click = onDismiss)
             }
 
+            if (report.incomplete) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = FolioColors.WarningContainer,
+                    modifier = Modifier.fillMaxWidth().testTag("coach-check-incomplete-notice"),
+                ) {
+                    Text(
+                        "回复未完整 · 已保留已收到的内容供参考，未自动判分或归档。",
+                        fontSize = 11.5.sp,
+                        color = FolioColors.Ink,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
+            }
             if (stale) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -4538,7 +4698,7 @@ private fun CoachCheckInspectorCard(
                         modifier = Modifier.fillMaxWidth().testTag("coach-check-evidence"),
                     ) {
                         Column(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("核对依据", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = FolioColors.Muted)
+                            Text(if(report.reference.isNotBlank())"模型回答 · 仅供核对" else "核对依据", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = FolioColors.Muted)
                             CoachFormulaText(evidence, fontSize = 11.5.sp, color = FolioColors.Ink, lineHeight = 18.sp)
                         }
                     }
@@ -4546,19 +4706,20 @@ private fun CoachCheckInspectorCard(
 
                 ordered.forEachIndexed { idx, item ->
                     val isDep = item.dependsOnStep != null
-                    val isFirst = first != null && item.box.step == first.box.step
+                    val isUnlocated = item.box.regionOnly
+                    val isFirst = !isUnlocated && firstLocated != null && item.box.step == firstLocated.box.step
                     val isPicked = idx == activeIdx
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = when {
-                            isDep -> FolioColors.WarningContainer.copy(alpha = if (isPicked) 0.92f else 0.62f)
+                            isDep || isUnlocated -> FolioColors.WarningContainer.copy(alpha = if (isPicked) 0.92f else 0.62f)
                             isFirst -> FolioColors.DangerContainer
                             else -> FolioColors.SurfaceRaised
                         },
                         border = BorderStroke(
                             width = if (isPicked) 1.5.dp else 1.dp,
-                            color = (if (isDep) FolioColors.Attention else FolioColors.DangerStrong)
-                                .copy(alpha = if (isPicked) 0.85f else if (isDep) 0.28f else 0.35f),
+                            color = (if (isDep || isUnlocated) FolioColors.Attention else FolioColors.DangerStrong)
+                                .copy(alpha = if (isPicked) 0.85f else if (isDep || isUnlocated) 0.28f else 0.35f),
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -4574,6 +4735,10 @@ private fun CoachCheckInspectorCard(
                         ) {
                             val head = when {
                                 isDep -> "第 ${item.box.step} 处 · 连带受第 ${item.dependsOnStep} 处影响"
+                                isUnlocated -> {
+                                    val tag = item.knowledgeTag.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+                                    "参考批注 · ${item.shortTip}$tag"
+                                }
                                 isFirst -> {
                                     val tag = item.knowledgeTag.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
                                     "首发错因 · 第 ${item.box.step} 处 · ${item.shortTip}$tag"
@@ -4587,7 +4752,7 @@ private fun CoachCheckInspectorCard(
                                 head,
                                 fontSize = if (isDep) 11.5.sp else 12.5.sp,
                                 fontWeight = if (isDep) FontWeight.Medium else FontWeight.SemiBold,
-                                color = if (isDep) FolioColors.Muted else FolioColors.OnDangerContainer,
+                                color = if (isDep) FolioColors.Muted else if (isUnlocated) FolioColors.Ink else FolioColors.OnDangerContainer,
                             )
                             item.guide?.takeIf { it.isNotBlank() }?.let { g ->
                                 CoachFormulaText("引导思路：$g", fontSize = 12.sp, color = FolioColors.Ink)
@@ -4689,6 +4854,7 @@ internal fun InkCoachPreviewDialog(
                     fontSize = 12.sp,
                     color = FolioColors.Muted,
                 )
+                coach.rangeNotice?.let { Text(it, fontSize = 12.sp, color = FolioColors.SageText) }
                 if (!item.stemText.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -4700,8 +4866,6 @@ internal fun InkCoachPreviewDialog(
                             "补充题目上下文：${item.stemText}",
                             fontSize = 12.sp,
                             color = FolioColors.Ink,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(9.dp),
                         )
                     }
@@ -4779,8 +4943,19 @@ internal fun InkCoachSetupDialog(
 ) {
     if (!coach.setupDialog) return
     var draft by remember(coach.setupDialog) { mutableStateOf(coach.stemText) }
-    val pageText = remember(page.texts) {
-        page.texts.map { it.text.trim() }.filter { it.isNotBlank() }.joinToString("\n").take(600)
+    fun visibleText(): String {
+        val frame = view?.let(coach::frame) ?: return ""
+        val area = (frame.resolve(coach.answerArea) as? AreaResolution.Ready)?.area ?: return ""
+        val layers = page.layers.filter { it.visible }.mapTo(hashSetOf()) { it.id }
+        val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+        return page.texts.asSequence().filter { it.layerId in layers && it.kind == "plain" }.filter { text ->
+            val rows = mutableListOf<InkRect>()
+            measureCoachText(text,frame.aspect,paint,rows::add)
+            rows.isNotEmpty() && rows.all { row ->
+                row.clip(area) == row && page.blocks.none { b -> b.layerId in layers && b.width > 0 && b.height > 0 &&
+                    row.clip(InkRect(b.x,b.y,b.x+b.width,b.y+b.height)) != null }
+            }
+        }.map { it.text.trim() }.joinToString("\n").take(600)
     }
     AlertDialog(
         onDismissRequest = { coach.setupDialog = false; coach.pendingAction = null },
@@ -4802,11 +4977,11 @@ internal fun InkCoachSetupDialog(
                         },
                         modifier = Modifier.weight(1f).testTag("coach-crop-region-btn"),
                     ) { Text("框选区域", fontSize = 12.sp) }
-                    if (pageText.isNotBlank()) {
+                    if (page.texts.isNotEmpty()) {
                         OutlinedButton(
-                            onClick = { draft = pageText },
+                            onClick = { visibleText().takeIf { it.isNotBlank() }?.let { draft = it } },
                             modifier = Modifier.weight(1f).testTag("coach-use-page-text-btn"),
-                        ) { Text("用本页文字", fontSize = 12.sp) }
+                        ) { Text("用可见文字", fontSize = 12.sp) }
                     }
                 }
                 OutlinedTextField(
@@ -4868,17 +5043,11 @@ internal fun InkCoachSelectionOverlay(
             start = null; end = null
             return
         }
-        val xy = IntArray(2)
-        view.getLocationInWindow(xy)
-        val left = xy[0] - origin.x
-        val top = xy[1] - origin.y
-        val vp = view.inkViewport(left, top)
-        val doc = vp.document(rect)
-        // Preserve the user's exact drawn boundary without silently expanding outward into neighboring lines.
-        val clamped = if (view.infiniteCanvas) doc else {
-            val l = doc.left.coerceIn(0f, 0.99f)
-            val t = doc.top.coerceIn(0f, 0.99f)
-            InkRect(l, t, doc.right.coerceIn(l + 0.01f, 1f), doc.bottom.coerceIn(t + 0.01f, 1f))
+        val clamped = coach.frame(view)?.selection(rect,origin)
+        if (clamped == null || page.id != coach.activePageId) {
+            Toast.makeText(ctx, "请在当前可见纸面内重新框选", Toast.LENGTH_SHORT).show()
+            start = null; end = null
+            return
         }
         coach.setArea(clamped, practiceAnswer = coach.pendingAction != null)
         coach.selecting = null
@@ -4901,7 +5070,7 @@ internal fun InkCoachSelectionOverlay(
         Canvas(
             Modifier
                 .fillMaxSize()
-                .pointerInput(kind, extent) {
+                .pointerInput(kind, extent, view, page.id, origin) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()

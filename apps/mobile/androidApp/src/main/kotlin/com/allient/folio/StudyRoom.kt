@@ -294,6 +294,7 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
     val history=remember{AtomicFile(File(ctx.filesDir,"study-chats-v1.json"))}
     val studioArchive=remember { StudioArchive(ctx.noBackupFilesDir) }
     var studioRun by remember { mutableStateOf<StudioRun?>(null) }
+    val latestStudioPage by rememberUpdatedState(pageId)
     var studioTicket by remember { mutableStateOf("") }
     fun cancelStudio() {
         val old=studioRun ?: return
@@ -638,7 +639,7 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                     }catch(e:Exception){
                         val msg=when(e){
                             is DeckCauseChanged -> "目标已变化，请重新选择"
-                            is ExerciseRejected -> e.why+"，未保存本卷。可重新核对后重试。"
+                            is ExerciseRejected -> e.why+"，可以重新核对后再试。"
                             is CoachFailure -> if(e.error==InkError.UNCONFIGURED)"请先配置模型，仍可离线练原题" else "模型暂不可用，请检查网络后重试"
                             else -> "未完成组卷，请刷新范围、检查网络与存储后重试"
                         }
@@ -710,7 +711,7 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                         val text = when (e.error) {
                             InkError.UNCONFIGURED -> "请先在模型设置完成配置"
                             InkError.TIMEOUT -> "出题超时，请重新核对后重试"
-                            InkError.INVALID_RESPONSE -> "生成内容未通过题目校验，请重试"
+                            InkError.INVALID_RESPONSE -> "本次未收到可读题目，可以重试"
                             else -> "本次组卷未完成，请检查模型设置或网络"
                         }
                         send(reply.put("text", text))
@@ -881,7 +882,10 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                         }.optJSONArray("rows") ?: throw ModelFailure("来源失效，请重新核对")
                         if (studioRun !== run) return@launch
                         val result=withContext(Dispatchers.IO){ run.generate(d,fresh) }
-                        if (studioRun === run) send(reply.put("result",result))
+                        if (studioRun === run) {
+                            if (latestStudioPage != pageId) send(reply.put("stale",true))
+                            else send(reply.put("result",result).put("incomplete",run.incomplete))
+                        }
                     } catch(e:CancellationException){throw e}
                     catch(e:Exception){
                         val reason=when(e) {
@@ -890,7 +894,7 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                             is java.io.IOException -> "网络连接失败，请联网后重试"
                             else -> "来源或响应格式异常，请重新核对后重试"
                         }
-                        if(studioRun === run) send(reply.put("error",reason))
+                        if(studioRun === run) send(reply.put("error",reason).put("stale",latestStudioPage != pageId))
                     } finally { if(studioRun === run) studioRun=null }
                 }
             }

@@ -36,13 +36,15 @@ internal fun continuationBounds(anchor: InkRect, aspect: Float, strokes: List<In
 }
 
 internal fun nextStepArea(page: NotebookPage, anchor: InkRect, aspect: Float, dir: File,
-                          uncertain: () -> Unit = {}): InkRect {
+                          viewport: InkRect, uncertain: () -> Unit = {}): InkRect {
+    require(anchor.clip(viewport) == anchor)
+    if (anchor.bottom == viewport.bottom) return anchor
     val visible = page.layers.filter { it.visible }.mapTo(hashSetOf()) { it.id }
     val strokes = writingStrokes(page).mapNotNull { s ->
         if (s.points.isEmpty() || s.layerId !in visible) return@mapNotNull null
         val b = s.bounds
         val pad = (s.width / 1200f).coerceAtLeast(.0005f)
-        InkRect(b.left-pad,b.top-pad/aspect,b.right+pad,b.bottom+pad/aspect)
+        InkRect(b.left-pad,b.top-pad/aspect,b.right+pad,b.bottom+pad/aspect).clip(viewport)
     }
     if (strokes.none { it.bottom > anchor.bottom && it.left < anchor.right && it.right > anchor.left }) return anchor
     val stops = mutableListOf<InkRect>()
@@ -65,7 +67,7 @@ internal fun nextStepArea(page: NotebookPage, anchor: InkRect, aspect: Float, di
         scanCachedPdfInkBands(bmp,img,{r -> ScreenRect(r.left*1200,r.top*1200,r.right*1200,r.bottom*1200)},true)
             .forEach { r -> stops += InkRect(r.left/1200,r.top/1200,r.right/1200,r.bottom/1200) }
     }
-    return continuationBounds(anchor,aspect,strokes,stops,uncertain)
+    return continuationBounds(anchor,aspect,strokes,stops,uncertain).clip(viewport) ?: anchor
 }
 
 /** Memory only. Keep the successful capture, never a pending or failed attempt.

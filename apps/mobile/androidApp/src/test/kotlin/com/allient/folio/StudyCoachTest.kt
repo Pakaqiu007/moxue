@@ -40,8 +40,7 @@ class StudyCoachTest {
             """{"items":[$row]}"""
         })
         assertEquals("计算积分",remote.generate(goal).single().question)
-        val failure = runCatching { remote.generate(goal.copy(count=2)) }.exceptionOrNull()
-        assertEquals(InkError.INVALID_RESPONSE,(failure as CoachFailure).error)
+        assertEquals("计算积分",remote.generate(goal.copy(count=2)).single().question)
     }
 
     @Test fun invalidPracticeNeverPartiallyAccepted() {

@@ -28,13 +28,22 @@ export async function deckChecks(browser,html){
   await dialog.getByLabel('科目',{exact:true}).fill('高数')
   await dialog.getByLabel('板块',{exact:true}).fill('积分')
   await dialog.getByLabel('来源',{exact:true}).fill('模拟卷')
+  await click('思路卡壳',dialog)
+  await dialog.getByLabel('一句话自定义补记 / 下次避坑',{exact:true}).fill('先看积分限再换元')
   await click('保存错题卡')
-  assert.equal((await get('collect')).card.subject,'高数')
-  assert.equal((await get('collect')).card.source,'模拟卷')
+  const collected=(await get('collect')).card
+  assert.equal(collected.subject,'高数')
+  assert.equal(collected.source,'模拟卷')
+  assert.equal(collected.cause,'思路卡壳')
+  assert.equal(collected.memo,'先看积分限再换元')
+
   const cards=[
-   {id:'a',title:'合成题甲',subject:'高数',section:'积分',source:'模拟卷',tags:'换元',topics:['换元'],mistakeTags:['漏条件'],days:0,archives:3,risk:32,reason:'收题 3 次'},
-   {id:'b',title:'合成题乙',subject:'高数',section:'积分',source:'自测',selfCount:2,tags:'定积分',topics:['定积分'],mistakeTags:['计算错误'],days:6},
-   {id:'c',title:'合成题丙',subject:'物理',section:'热学',tags:'比热',mistakeTags:['漏条件'],days:-2},
+   {id:'a',title:'合成题甲',subject:'高数',section:'积分',source:'模拟卷',tags:'换元',topics:['换元'],
+    cause:'思路卡壳',wrongStep:'换元时忘记同步修改上下限',fixTip:'换元后先算新上下限',memo:'换元后先算新上下限',
+    mistakeTags:['漏条件'],days:0,archives:3,wrongCount:2,risk:42,reason:'核对出错 2 次 · 已到复习日',hasImage:'1'},
+   {id:'b',title:'合成题乙',subject:'高数',section:'积分',source:'自测',selfCount:2,reps:2,tags:'定积分',topics:['定积分'],
+    mistakeTags:['计算错误'],days:6,lastCheckPassed:true},
+   {id:'c',title:'合成题丙',subject:'物理',section:'热学',tags:'比热',mistakeTags:['漏条件'],days:-2,wrongStep:'漏看质量单位换算'},
    {id:'d',title:'合成题丁',subject:'',section:'',tags:'',days:0},
   ]
   const pic=await page.evaluate(()=>document.createElement('canvas').toDataURL('image/jpeg'))
@@ -44,15 +53,37 @@ export async function deckChecks(browser,html){
   await feed({type:'deck',cards,saved:true})
   await reply('deckIndex',{cards,papers:[]})
   await noOverflow()
+
+  // V13 Hero banner: today due count, weakest topic, and 3-layer card readability without noisy telemetry
+  assert.match(await deck.locator('.mistake-hero').innerText(),/今日待复习 3 题/)
+  assert.match(await deck.locator('.mistake-hero').innerText(),/最薄弱考点：换元/)
+  assert.match(await deck.locator('.deck-item').first().innerText(),/栽在 · 换元时忘记同步修改上下限/)
+  assert.match(await deck.locator('.deck-item').first().innerText(),/避坑 · 换元后先算新上下限/)
+  assert.doesNotMatch(await deck.innerText(),/核验出错 \d+ 次|自评 \d+ 次/)
+
+  // Recurring pitfall shortcut + 3-state mastery filter (待重做 / 仍易错 / 已掌握)
   assert.equal(await deck.locator('.deck-pattern').count(),1)
   await click('只看这组')
   assert.equal(await deck.locator('.deck-item').count(),2)
   await click('清空筛选')
-  await click('反复出错 1')
+  await click('仍易错 1')
   assert.equal(await deck.locator('.deck-item').count(),1)
-  await click('仅自评 1')
+  assert.match(await deck.locator('.deck-item').innerText(),/合成题甲/)
+  await click('已掌握 1')
+  assert.equal(await deck.locator('.deck-item').count(),1)
   assert.match(await deck.locator('.deck-item').innerText(),/合成题乙/)
-  await click('仅自评 1')
+  await click('待重做 2')
+  assert.equal(await deck.locator('.deck-item').count(),2)
+  await click('待重做 2')
+
+  // Smart weak-point drill fallback when focusIndex returns empty targets
+  await click('智能薄弱点专练')
+  await reply('focusIndex',{targets:[]})
+  assert.match(await dialog.textContent(),/为什么挑这道/)
+  assert.equal(await dialog.getByRole('button',{name:'直接去组卷练习',exact:true}).count(),1)
+  await click('关闭',dialog)
+
+  // Subject / Section / Cause / Search filtering + Card review & inline 1-tap undo
   await click('高数 2')
   await page.getByLabel('板块',{exact:true}).selectOption('积分')
   assert.equal(await deck.locator('.topic').count(),2)
@@ -63,9 +94,19 @@ export async function deckChecks(browser,html){
   assert.equal((await get('deckDetail')).id,'a')
   await feed({type:'deckDetail',ticket:'stale',ok:true,...detail(1)})
   assert.equal(await deck.locator('.review-box').count(),0)
-  await reply('deckDetail',detail(0))
+  await reply('deckDetail',detail(0,{hasPrevious:'1',revision:'e2'}))
   assert.equal(await deck.locator('.review-box img').count(),1)
   assert.doesNotMatch(await deck.textContent(),/长错因|背面解析|旧错因/)
+
+  // Inline 1-tap undo from card review without opening modal
+  await click('撤销改判')
+  const undoReq=await get('deckEdit')
+  assert.equal(undoReq.id,'a')
+  assert.equal(undoReq.undoCause,true)
+  await reply('deckEdit',detail(0,{cause:'公式记混',hasPrevious:'',revision:'e3'}))
+  await reply('deckIndex',{cards,papers:[]})
+  assert.match(await deck.locator('.review-box .cause-panel').textContent(),/公式记混/)
+
   await click('AI 变式练习')
   assert.deepEqual((await get('deckPreview')).causes,[0])
   await reply('deckPreview',{ok:false,text:'所选错因已失效，请刷新错题并重新预览。'})
@@ -73,6 +114,7 @@ export async function deckChecks(browser,html){
   assert.equal(await dialog.getByText('确认生成并保存').count(),0)
   assert.equal(await get('deckGenerate'),undefined)
   await click('关闭',dialog)
+
   await deck.locator('.deck-history summary').click()
   await click('回看当次题目')
   assert.equal((await get('deckDetail')).eventId,'e1')
@@ -81,6 +123,7 @@ export async function deckChecks(browser,html){
   await click('显示当次解析')
   assert.match(await dialog.textContent(),/历史答案/)
   await click('关闭',dialog)
+
   await click('编辑归类')
   await dialog.getByLabel('来源',{exact:true}).fill('第二次模拟卷')
   await dialog.getByLabel('知识点',{exact:true}).fill('换元、定积分')
@@ -95,7 +138,15 @@ export async function deckChecks(browser,html){
   await reply('deckEdit',detail(0))
   await reply('deckIndex',{cards,papers:[]})
   await click('← 返回错题集')
+
+  // Compose local original-question paper with quick picks & past-mistake comparison
   await click('高数 2')
+  await click('按当前范围组卷')
+  await click('选仍易错',dialog)
+  assert.match(await dialog.textContent(),/已选 1 道/)
+  await click('清空',dialog)
+  assert.match(await dialog.textContent(),/已选 0 道/)
+  await click('关闭',dialog)
   await click('按当前范围组卷')
   await click('原题组卷')
   const payload=(await get('deckSavePaper')).paper
@@ -115,7 +166,10 @@ export async function deckChecks(browser,html){
   assert.match(await deck.textContent(),/背面解析0/)
   assert.doesNotMatch(await deck.textContent(),/背面解析1/)
   assert.equal(await items.locator('img').count(),3)
-  await click('困难',items.first())
+  // Compare past mistake available inside explanation
+  await items.first().locator('.compare-past summary').click()
+  assert.match(await items.first().locator('.compare-past').textContent(),/换元时忘记同步修改上下限/)
+  await click('有点卡壳',items.first())
   const grade=await get('deckLog')
   assert.deepEqual({...grade,ticket:''},{type:'deckLog',ticket:'',id:'a',grade:'Hard',kind:'self',paperId:'local',index:0})
   local.done=1;local.items[0].grade='Hard'
@@ -125,6 +179,7 @@ export async function deckChecks(browser,html){
   assert.equal(await items.first().locator('textarea').inputValue(),'')
   assert.doesNotMatch(await deck.textContent(),/背面解析0/)
   await noOverflow()
+
   await click('← 练习卷')
   await click(local.title)
   assert.equal((await get('deckGetPaper')).id,'local')
@@ -134,6 +189,8 @@ export async function deckChecks(browser,html){
   assert.match(await deck.textContent(),/关联错题已删除/)
   assert.equal(await get('ask'),undefined)
   assert.equal(await get('deckGenerate'),undefined)
+
+  // Wide split layout + AI variant paper + handwriting writeback + stale guard
   await page.setViewportSize({width:900,height:700})
   await click('错题复习')
   await click('合成题甲')
@@ -184,7 +241,7 @@ export async function deckChecks(browser,html){
   await progress(2)
   for(const i of [0,1]){
    await click('查看解析',items.nth(i))
-   assert.match(await items.nth(i).textContent(),/上次自评 · 掌握/)
+   assert.match(await items.nth(i).textContent(),/上次自评 · 已吃透/)
    await click('再练一次',items.nth(i))
   }
   await progress(0)
@@ -205,22 +262,22 @@ export async function deckChecks(browser,html){
   await outcome(0,'8',false)
   await progress(0)
   await click('查看解析',items.first())
-  await click('掌握',items.first())
+  await click('已吃透',items.first())
   assert.equal((await get('deckLog')).reviewId,'10')
   await reply('deckLog',{ok:false,stale:true,text:'已有新的评分'})
   assert.equal((await get('deckGetPaper')).id,'ai')
   await reply('deckGetPaper',{paper:{...ai,items:[{...ai.items[0],kind:'checked',grade:'Again',reviewId:'11'},ai.items[1]]}})
   await progress(1)
-  assert.match(await items.first().textContent(),/手写检查 · 再来/)
+  assert.match(await items.first().textContent(),/手写检查 · 还需再练/)
   assert.equal(await items.first().locator('.grade-grid').count(),0)
   await click('查看解析',items.nth(1))
-  await click('掌握',items.nth(1))
+  await click('已吃透',items.nth(1))
   assert.equal((await get('deckLog')).reviewId,'9')
   await reply('deckLog',{reviewId:'12'})
   await progress(2)
 
   // Large local snapshots must not materialize thousands of DOM nodes on open.
-  await click('薄弱点教练')
+  await click('薄弱点专练')
   const batch=Array.from({length:5000},(_,i)=>({cardId:'large'+i,title:'样本'+i,subject:i%2?'数学':'物理'}))
   await feed({type:'coachState',cards:batch,points:batch.map((c,i)=>({topic:'主题'+i,evidenceCardIds:[c.cardId],
    reason:'1 题',trend:'近 7 天未核对',outcome:'样本不足'})),plan:[]})
@@ -235,8 +292,9 @@ export async function deckChecks(browser,html){
   await deck.locator('.coach-pick-list input').first().waitFor()
   assert.equal(await deck.locator('.coach-pick-list input').count(),60)
   assert.equal(await get('coachGenerate'),undefined)
+
   // A shared topic needs a single source, including when opened via the plan.
-  await click('薄弱点教练')
+  await click('薄弱点专练')
   const shared={topic:'积分',evidenceCardIds:['a','b'],problemTypes:['换元法','分部积分'],mistakes:['漏条件','漏项'],weight:2}
   await feed({type:'coachState',cards:[
    {cardId:'a',title:'练习甲',practiceTypes:['换元法'],practiceMistakes:['漏条件']},
@@ -272,6 +330,6 @@ export async function deckChecks(browser,html){
   assert.equal(await get('ask'),undefined)
   assert.deepEqual(remote,[])
   assert.deepEqual(errors,[])
-  console.log('PASS: deck filtering, timeline, local grading, single-card consent, retries and targeted handwriting receipts')
+  console.log('PASS: V13 mistake hero, 3-state mastery, 3-layer cards, quick causes, inline undo, past compare, and handwriting receipts')
  }finally{await page.close()}
 }

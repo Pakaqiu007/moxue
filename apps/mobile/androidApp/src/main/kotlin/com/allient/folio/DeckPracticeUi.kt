@@ -24,7 +24,7 @@ internal data class DeckTarget(
 
     fun paperItem(item: PracticeItem) = jo(
         "cardId" to cardId, "topic" to point.topic, "reason" to point.reason,
-        "question" to item.question, "hint" to item.hint, "explanation" to item.explanation,
+        "question" to item.question, "hint" to item.hint, "explanation" to item.explanation, "reviewNote" to item.reviewNote,
     )
 }
 
@@ -75,18 +75,27 @@ internal data class DeckPreview(
 
     suspend fun generate(coach: StudyCoach, count: Int): JSONObject {
         val items = JSONArray()
+        val seen=mutableSetOf<String>()
+        var failure:Exception?=null
         for ((index, goal) in goals(count).withIndex()) {
             currentCoroutineContext().ensureActive()
             val target = targets[index]
-            val generated = coach.generate(goal)
-            require(generated.size == goal.count)
-            for (item in generated) items.put(target.paperItem(item))
+            val generated = try { coach.generate(goal) }
+            catch(e: kotlinx.coroutines.CancellationException){ throw e }
+            catch(e: CoachFailure){
+                failure=e
+                if(e.error in setOf(InkError.INVALID_RESPONSE, InkError.BAD_JSON, InkError.INCOMPLETE))continue
+                break
+            }
+            for (item in generated.take(goal.count)) if(seen.add(FocusRules.fingerprint(item.question))) items.put(target.paperItem(item))
         }
+        if(items.length()==0)throw failure ?: CoachFailure(InkError.INVALID_RESPONSE)
         val subject = targets.map { it.subject }.distinct().singleOrNull().orEmpty()
         val section = targets.map { it.section }.distinct().singleOrNull().orEmpty()
         val title = listOf(subject, section).filter { it.isNotBlank() }.joinToString(" · ").take(48)
             .ifBlank { targets.first().point.topic.take(48) }
-        return jo("title" to "$title · AI 变式卷", "mode" to "ai", "subject" to subject,
+        val suffix=if(items.length()==count)"" else " · 保留 "+items.length()+" / "+count+" 题"
+        return jo("title" to "$title · AI 变式卷$suffix", "mode" to "ai", "subject" to subject,
             "section" to section, "items" to items)
     }
 }
@@ -177,7 +186,7 @@ internal fun LearningStore.shelfPractice(id: String): PracticeRecord {
 /** Always reread the saved variant and issue a fresh, single-use native attempt. */
 internal fun LearningStore.paperPractice(paperId: String, index: Int): PracticeRecord {
     val row = DeckPapers(readableDatabase).practiceItem(paperId, index) ?: throw DeckMissing()
-    val item = PracticeItem(row.getString("question"), row.getString("hint"), row.getString("explanation"))
+    val item = PracticeItem(row.getString("question"), row.getString("hint"), row.getString("explanation"),row.optString("reviewNote"))
     val rec = PracticeRecord(UUID.randomUUID().toString(), row.getString("topic"), item)
     val cardId = row.getString("cardId")
     bindPractice(rec.id, cardId, paperId, index)

@@ -45,9 +45,38 @@ internal class StudioArchive(dir: File) {
     }
 }
 
+// Capture only assistant-visible deltas already decoded by RemoteTeacher.
+// A broken later frame must not erase earlier text. Cancellation is never a partial success.
+internal class StudioText {
+    var incomplete = false
+        private set
+
+    fun collect(cancelled: () -> Boolean, stream: ((String) -> Unit) -> Unit): String {
+        val out = StringBuilder()
+        try {
+            stream { piece ->
+                val remaining = 64000 - out.length
+                out.append(piece, 0, minOf(remaining, piece.length))
+                if (piece.length > remaining) throw ModelFailure("结果过长")
+            }
+        } catch (e: Exception) {
+            if (cancelled() || out.isBlank() || (e !is java.io.IOException && e !is org.json.JSONException)) throw e
+            incomplete = true
+        }
+        if (cancelled()) throw java.util.concurrent.CancellationException()
+        return out.toString()
+    }
+}
+
 internal class StudioRun(private val cfg: JSONObject) {
     private val remote = RemoteTeacher(cfg, null, allowParameterRetry = false)
-    fun stop() = remote.stop()
+    private val text = StudioText()
+    val incomplete get() = text.incomplete
+    @Volatile private var cancelled = false
+    fun stop() {
+        cancelled = true
+        remote.stop()
+    }
 
     // Compare the actual payload with fresh SQLite rows before opening a connection.
     fun generate(d: JSONObject, fresh: JSONArray): String {
@@ -70,11 +99,6 @@ internal class StudioRun(private val cfg: JSONObject) {
         }
         val input = jo("system" to system, "textOnly" to true,
             "messages" to JSONArray().put(jo("role" to "user", "content" to content)))
-        val out = StringBuilder()
-        remote.stream(input) {
-            if (out.length + it.length > 64000) throw ModelFailure("结果过长，请减少数量后重试")
-            out.append(it)
-        }
-        return out.toString()
+        return text.collect({ cancelled }) { emit -> remote.stream(input, emit) }
     }
 }

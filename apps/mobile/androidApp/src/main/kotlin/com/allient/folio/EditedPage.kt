@@ -6,6 +6,39 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 
+/**
+ * Two visible sheets can both publish ink before Compose delivers the next notebook.
+ * Keep this frame's writes in order, including page insertion and the reading position.
+ * A new notebook snapshot replaces the whole draft, so imports and undo still win.
+ */
+internal class PageWrites(initial: Notebook) {
+    var current = initial
+        private set
+
+    fun viewed(id: String) {
+        current = current.copy(lastViewedPageId = id)
+    }
+
+    fun replace(page: NotebookPage) {
+        current = current.copy(updatedAt = System.currentTimeMillis(),
+            pages = current.pages.map { if (it.id == page.id) page else it })
+    }
+
+    fun insert(open: NotebookPage, added: NotebookPage, position: String): Int {
+        val pages = current.pages.toMutableList()
+        val index = pages.indexOfFirst { it.id == open.id }
+        if (index >= 0) pages[index] = open
+        val at = when {
+            index < 0 || position == "Last Page" -> pages.size
+            position == "Before" -> index
+            else -> index + 1
+        }
+        pages.add(at, added)
+        current = current.copy(pages = pages, lastViewedPageId = added.id, updatedAt = System.currentTimeMillis())
+        return at
+    }
+}
+
 /** The open page as the editor has it, which may be ahead of the saved notebook by a stroke or two. */
 private class EditedPage(saved: NotebookPage) : MutableState<NotebookPage> {
     private val state = mutableStateOf(saved)

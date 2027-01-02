@@ -48,7 +48,7 @@ internal class FrontBufferedInkController(
      * [SurfaceView] has a valid surface. Until ready, [InkCanvasView] keeps the immediate Canvas
      * live-ink fallback active so the very first stroke on a page always renders reliably.
      */
-    val isReady: Boolean
+    private val isReady: Boolean
         get() {
             val view = authoring ?: return false
             val container = frame ?: return false
@@ -59,6 +59,12 @@ internal class FrontBufferedInkController(
         }
     /** Strokes the page must not draw yet: see-through ink would look darker while the wet layer still shows it too. */
     fun isPending(modelId: String) = pending.values.any { it.id == modelId && !overlaps(it) }
+
+    fun dryStrokes(strokes: List<InkStroke>): List<InkStroke> {
+        // Opaque ink is already visible on paper. Avoid copying a whole page for each pen lift.
+        if (pending.values.all(::overlaps)) return strokes
+        return strokes.filterNot { isPending(it.id) }
+    }
 
     private fun overlaps(stroke: InkStroke) = android.graphics.Color.alpha(stroke.color) == 255
 
@@ -144,23 +150,22 @@ internal class FrontBufferedInkController(
         val id = active
         if (id == null) {
             if (!isReady) return false
-            // The page was scrolled while the last stroke was still wet: the saved strokes take over, and the layer moves.
-            if (hasPending && frame?.isOverWindow(host) == false) reset()
+            // A reset replaces the authoring view. Let the canvas draw this entire stroke
+            // while the new surface warms up.
+            if (hasPending && frame?.isOverWindow(host) == false) {
+                reset()
+                return false
+            }
             place()
         }
         val view = authoring ?: return false
         if (id == null) {
-            if (!isReady) return false
             heightUnits = engine.unitsFor(width.toFloat(), height.toFloat())
             transform.setScale(width / JetpackInkEngine.DOCUMENT_WIDTH * zoom, height / heightUnits * zoom)
             transform.postTranslate(panX - (frame?.translationX ?: 0f), panY - (frame?.translationY ?: 0f))
             // Start/finish inputs are owned by Ink's render-thread queue: don't mutate them.
             active = view.startStroke(input(point, style), engine.brushFor(style), transform)
             activeStyle = style
-            view.post {
-                if (attached && authoring === view) android.util.Log.i("FolioInk",
-                    "Ink authoring: API=${Build.VERSION.SDK_INT}; surfaceAttached=${hasSurface(view)}; filteredInput=true")
-            }
         } else {
             batch.clear()
             batch.add(InputToolType.STYLUS, point.x * JetpackInkEngine.DOCUMENT_WIDTH,
@@ -267,8 +272,6 @@ internal class FrontBufferedInkController(
         is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findSurfaceView(view.getChildAt(it)) }
         else -> null
     }
-
-    private fun hasSurface(view: View): Boolean = findSurfaceView(view) != null
 }
 
 /**

@@ -517,10 +517,12 @@ internal fun NotebookEditor(
         val objectLayer = if (selectedObjectIsText) page.texts.firstOrNull { it.id == selectedObjectId }?.layerId else page.images.firstOrNull { it.id == selectedObjectId }?.layerId
         if (selectedObjectId != null && page.layers.none { it.id == objectLayer && it.visible && !it.locked }) canvas?.deselectObject()
     }
+    val pageWrites by rememberUpdatedState(remember(notebook) { PageWrites(notebook) })
     LaunchedEffect(notebook.id, savedPage.id) {
-        val current = latestNotebook
+        val current = pageWrites.current
         if (current.lastViewedPageId != savedPage.id && current.pages.any { it.id == savedPage.id }) {
-            latestOnChange(current.copy(lastViewedPageId = savedPage.id))
+            pageWrites.viewed(savedPage.id)
+            latestOnChange(pageWrites.current)
         }
     }
     LaunchedEffect(savedPage) {
@@ -555,8 +557,8 @@ internal fun NotebookEditor(
         }
     }
     fun replacePage(updated: NotebookPage) {
-        val current = latestNotebook
-        latestOnChange(current.copy(updatedAt = System.currentTimeMillis(), pages = current.pages.map { if (it.id == updated.id) updated else it }))
+        pageWrites.replace(updated)
+        latestOnChange(pageWrites.current)
     }
     fun applyPage(changed: NotebookPage) {
         // Lines leave room for the words written on them, whatever changed those words.
@@ -626,20 +628,15 @@ internal fun NotebookEditor(
     fun addPage(position: String = pagePlacement) {
         if (notebook.infiniteCanvas) { sheet = "pins"; return }
         canvas?.flushInput()
-        val added = page.blankLike()
-        val currentPages = latestNotebook.pages.map { if (it.id == page.id) page else it }.toMutableList()
-        val insertAt = when (position) { "Before" -> safeIndex; "Last Page" -> currentPages.size; else -> safeIndex + 1 }.coerceIn(0, currentPages.size)
-        currentPages.add(insertAt, added)
-        onNotebookChange(latestNotebook.copy(pages = currentPages, lastViewedPageId = added.id, updatedAt = System.currentTimeMillis()))
+        val insertAt = pageWrites.insert(page, page.blankLike(), position)
+        latestOnChange(pageWrites.current)
         showInsertedPage(insertAt)
     }
     /** Inserts a page with [template] at [position]; keeps unsaved edits of the current page. */
     fun insertTemplatePage(template: String, position: String, navigate: Boolean = true, added: NotebookPage = NotebookPage(template = template, paperColor = page.paperColor)): NotebookPage {
         canvas?.flushInput()
-        val currentPages = latestNotebook.pages.map { if (it.id == page.id) page else it }.toMutableList()
-        val insertAt = when (position) { "Before" -> safeIndex; "Last Page" -> currentPages.size; else -> safeIndex + 1 }.coerceIn(0, currentPages.size)
-        currentPages.add(insertAt, added)
-        onNotebookChange(latestNotebook.copy(pages = currentPages, updatedAt = System.currentTimeMillis()))
+        val insertAt = pageWrites.insert(page, added, position)
+        latestOnChange(pageWrites.current)
         if (navigate) { slideInPageId = added.id; showInsertedPage(insertAt) }
         return added
     }

@@ -300,15 +300,22 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         }
     }
 
-    fun search(ids: List<String>, query: String, overview: Boolean): JSONArray {
+    fun search(ids: List<String>, query: String, overview: Boolean, scope: String = "overview", maxItems: Int = 0): JSONArray =
+        searchWithMeta(ids, query, overview, scope, maxItems).first
+
+    fun searchWithMeta(
+        ids: List<String>, query: String, overview: Boolean, scope: String = "overview", maxItems: Int = 0,
+    ): Pair<JSONArray, Int> {
         require(ids.size in 1..12)
         val skip = setOf("如何","什么","这个","一下","请问","怎么","为什","解释","根据","资料","课件","的是","哪些","帮我","整理","一下","可以")
         val keys = terms(query.take(500)).filter { it !in skip }
             .filter { it.length > 1 || query.trim().length == 1 || it.first().code < 128 }.take(48).toList()
         val results = JSONArray()
-        if (!overview && keys.isEmpty()) return results
-        val match = if (overview) "" else " AND p.terms MATCH ?"
-        val args = if (overview) ids else ids + keys.joinToString(" OR ") { "\"$it\"" }
+        val browseScope = scope.lowercase().trim()
+        val isBrowse = overview || browseScope in setOf("start", "middle", "end", "all")
+        if (!isBrowse && keys.isEmpty()) return results to 0
+        val match = if (isBrowse) "" else " AND p.terms MATCH ?"
+        val args = if (isBrowse) ids else ids + keys.joinToString(" OR ") { "\"$it\"" }
         val marks = ids.joinToString(",") { "?" }
         // Keep hit masks, not the bodies of up to 12 large documents, in the ranking pass.
         data class Hit(val doc: String, val location: String, val mask: Long, val bonus: Double)
@@ -316,9 +323,9 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         val df = IntArray(keys.size)
         val exact = query.trim().take(500).lowercase()
         var total = 0
-        val columns = if (overview) "p.doc,p.location" else "p.doc,p.location,p.body,m.outline"
+        val columns = if (isBrowse) "p.doc,p.location" else "p.doc,p.location,p.body,m.outline"
         val sql = "SELECT $columns FROM passages p " +
-            (if (overview) "" else "LEFT JOIN passage_meta m ON m.doc=p.doc AND m.location=p.location ") +
+            (if (isBrowse) "" else "LEFT JOIN passage_meta m ON m.doc=p.doc AND m.location=p.location ") +
             "WHERE p.doc IN ($marks)$match ORDER BY p.rowid"
         readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) {
@@ -326,7 +333,7 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                 val location = c.getString(1)
                 var mask = 0L
                 var bonus = 0.0
-                if (!overview) {
+                if (!isBrowse) {
                     val heading = (location + " " + c.getString(3).orEmpty()).lowercase()
                     val body = c.getString(2).lowercase()
                     keys.forEachIndexed { i, key ->
@@ -343,15 +350,37 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                 total++
             }
         }
-        if (total == 0) return results
+        if (total == 0) return results to 0
         val weights = DoubleArray(keys.size) { i ->
             ln(1.0 + (total + 1.0) / (df[i] + 1.0)) * (1.0 + .35 * keys[i].length)
         }
-        val cap = maxOf(6, ids.size)
+        val cap = when {
+            browseScope == "all" -> (if (maxItems > 0) maxItems else 36).coerceIn(1, 48)
+            maxItems > 0 -> maxItems.coerceIn(1, 12)
+            browseScope in setOf("start", "middle", "end") -> 12
+            else -> maxOf(6, ids.size)
+        }
+        if (browseScope == "all") {
+            for (group in groups.values) {
+                for (hit in group) {
+                    readPassage(hit.doc, hit.location)?.let { results.put(it) }
+                    if (results.length() >= cap) return results to total
+                }
+            }
+            return results to total
+        }
         val ranked = groups.values.map { group ->
-            if (overview) {
+            if (isBrowse) {
                 val n = minOf(group.size, (cap + groups.size - 1) / groups.size)
-                List(n) { 1.0 to group[it * (group.size - 1) / maxOf(1, n - 1)] }
+                when (browseScope) {
+                    "start" -> group.take(n).map { 1.0 to it }
+                    "end" -> group.takeLast(n).map { 1.0 to it }
+                    "middle" -> {
+                        val start = ((group.size - n) / 2).coerceAtLeast(0)
+                        group.subList(start, (start + n).coerceAtMost(group.size)).map { 1.0 to it }
+                    }
+                    else -> List(n) { 1.0 to group[it * (group.size - 1) / maxOf(1, n - 1)] }
+                }
             } else group.map { hit ->
                 var score = hit.bonus
                 for (i in weights.indices) if ((hit.mask and (1L shl i)) != 0L) score += weights[i]
@@ -361,10 +390,10 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         for (i in 0 until cap) {
             for ((_, hit) in ranked.mapNotNull { it.getOrNull(i) }.sortedByDescending { it.first }) {
                 readPassage(hit.doc, hit.location)?.let { results.put(it) }
-                if (results.length() >= cap) return results
+                if (results.length() >= cap) return results to total
             }
         }
-        return results
+        return results to total
     }
 
     override fun memories(limit: Int, offset: Int) = DeckStore(readableDatabase).memories(limit, offset)
@@ -397,6 +426,7 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         val card = jo("question" to report.stem, "answer" to answer, "problemType" to archive.problemType,
             "tags" to tags, "mistake" to archive.mistakeTags.joinToString(" · "),
             "mistakeTags" to JSONArray(archive.mistakeTags),
+            "correction" to CorrectionMemory.paper(report),
             "suggestion" to archive.mistakeTags.joinToString(" · ").take(180),
             "observation" to errors.joinToString(" · "){"第 ${it.box.step} 步 ${it.shortTip}"}.take(240),
             "aid" to aid,
@@ -421,8 +451,10 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
             val library=FocusLibrary(db)
             require(focusSelection(library.targets(),plan.targets.map { it.key })==plan.targets)
             val known=library.known().toMutableSet()
-            for(item in paper.getJSONArray("items").items()) if(!known.add(FocusRules.fingerprint(item.getString("question"))))
-                throw ExerciseRejected()
+            for(item in paper.getJSONArray("items").items()) if(!known.add(FocusRules.fingerprint(item.getString("question")))){
+                item.remove("proof")
+                if(item.optString("reviewNote").isBlank())item.put("reviewNote","与本机已有题重复")
+            }
             DeckPapers(db).save(paper,focused=true)
         }.also { changed() }
     }
@@ -496,8 +528,10 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
             }
             "retrieve" -> {
                 val ids = d.getJSONArray("ids")
-                val rows = search(List(ids.length()) { ids.getString(it) }, d.getString("query"), d.optBoolean("overview"))
-                return jo("type" to "matches", "ticket" to d.getString("ticket"), "rows" to rows)
+                val scope = d.optString("scope", "overview")
+                val maxItems = d.optInt("maxItems", 0)
+                val (rows, total) = searchWithMeta(List(ids.length()) { ids.getString(it) }, d.getString("query"), d.optBoolean("overview"), scope, maxItems)
+                return jo("type" to "matches", "ticket" to d.getString("ticket"), "rows" to rows, "total" to total, "scope" to scope)
             }
             "focusIndex", "focusCheck", "deckIndex", "deckDetail", "deckEdit", "deckLog", "deckSavePaper", "deckGetPaper" -> {
                 val reply = DeckStore(db).handle(d)

@@ -1,4 +1,16 @@
-import {analyse} from './learning.js'
+import {analyse,correctionIntent} from './learning.js'
+assert.ok(correctionIntent({text:'逐行查错',guided:true}))
+assert.ok(correctionIntent({text:'检查解题过程',guided:false}))
+assert.ok(!correctionIntent({text:'只给提示',guided:true}))
+assert.ok(!correctionIntent({text:'只给下一步提示，不要批改',guided:true}))
+assert.ok(!correctionIntent({text:'讲解这道题'}))
+{
+ const r={question:'求最小值',problemType:'二次式',mistake:'配方时漏减25',tags:['配方法'],verdict:'error',observed:'(x-5)^2+9',fix:'(x-5)^2-16',method:'配方法'}
+ const parsed=analyse('核对常数项。\n\x60\x60\x60review\n'+JSON.stringify(r)+'\n\x60\x60\x60')
+ assert.equal(parsed.body.trim(),'核对常数项。')
+ assert.deepEqual(parsed.photoReview,{verdict:r.verdict,observed:r.observed,fix:r.fix,method:r.method})
+ assert.equal(analyse('只有一道题。\nreview\n{"mistake":"粗心"}').photoReview.verdict,'')
+}
 for (const suffix of ['review\n{"question":"复合函数","problemType":"求导","mistake":"漏因子"}','\x60\x60\x60 Review \n{"mistake":"漏因子"}\x60\x60\x60','\x60\x60\x60json\n{"question":"复合函数","problemType":"求导","mistake":"漏因子","tags":[]}\x60\x60\x60']){
  const {body,mistake}=analyse('先求内层导数。\n'+suffix)
  assert.equal(body.trim(),'先求内层导数。')
@@ -170,7 +182,7 @@ try{
  assert.equal(await page.locator('#pane-deck textarea').count(),0)
  await page.getByText('显示答案').click()
  assert.match(await page.locator('#pane-deck').textContent(),/漏掉负号/)
- await page.getByText('掌握',{exact:true}).click()
+ await page.getByText('已吃透',{exact:true}).click()
  assert.equal(await page.evaluate(()=>gradePacket.grade),'Good')
  await page.click('#tab-chat')
  await page.click('#add')
@@ -603,6 +615,8 @@ async function reviewCropChecks(page){
  assert.equal(await count(),oldCount+1)
  await finish()
  await click('重新生成')
+ // Wait for the real load before simulating a later failure, otherwise onload wins the race.
+ await page.waitForFunction(()=>document.querySelector('.reuse .primary')?.disabled===false)
  await page.evaluate(()=>{const img=document.querySelector('.reuse img');img.dispatchEvent(new Event('error'))})
  assert.equal(await page.locator('.reuse .primary').isDisabled(),true)
  await click('重新加载')

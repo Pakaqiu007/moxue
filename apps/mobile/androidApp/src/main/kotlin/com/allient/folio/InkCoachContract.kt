@@ -28,10 +28,10 @@ internal data class NormalizedBox(val x1: Float, val y1: Float, val x2: Float, v
     }
 
     fun toDocumentRect(area: InkRect): InkRect {
-        val l = area.left + x1 * area.width
-        val t = area.top + y1 * area.height
-        val r = (area.left + x2 * area.width).coerceAtLeast(l + 0.001f)
-        val b = (area.top + y2 * area.height).coerceAtLeast(t + 0.001f)
+        val l = (area.left + x1 * area.width).coerceAtMost(Math.nextDown(area.right))
+        val t = (area.top + y1 * area.height).coerceAtMost(Math.nextDown(area.bottom))
+        val r = (area.left + x2 * area.width).coerceIn(Math.nextUp(l),area.right)
+        val b = (area.top + y2 * area.height).coerceIn(Math.nextUp(t),area.bottom)
         return InkRect(l, t, r, b)
     }
 }
@@ -237,7 +237,7 @@ internal data class InkArchive(val summary: String, val problemType: String, val
 internal enum class InkCheckState { NEEDS_REVIEW, UNANSWERED, INSUFFICIENT, VERIFIED, ERRORS }
 
 /** Displayable, bounded facts only. Never keep the provider's scratchpad or raw response. */
-internal data class InkCheck(val state: InkCheckState, val evidence: String = "")
+internal data class InkCheck(val state: InkCheckState, val evidence: String = "", val recomputed:Boolean = false)
 
 internal data class InkReport(
     val version: InkVersion, val action: InkAction, val stem: String,
@@ -246,6 +246,7 @@ internal data class InkReport(
     val diagram: InkDiagram? = null,
     val check: InkCheck? = null,
     val incomplete: Boolean = false,
+    val reference: String = "",
 ) {
     val checkState: InkCheckState?
         get() = if (action != InkAction.CHECK) null else check?.state ?: InkCheckState.INSUFFICIENT
@@ -311,6 +312,8 @@ internal data class InkRequest(
     val stem: InkStem,
     val forceSolve: Boolean = false,
     val scan: CoachScan? = null,
+    /** Editor-only, never serialized. Applies to preparation, confirmation and every physical image POST. */
+    val canSendRegion: ((InkRect) -> Boolean)? = null,
 )
 internal data class InkBudget(val used: Int, val limit: Int?, val busy: Boolean)
 internal enum class InkError { STALE, BUSY, EMPTY, TOO_MANY_STEPS, BUDGET, MISSING_STEM, IMAGE,

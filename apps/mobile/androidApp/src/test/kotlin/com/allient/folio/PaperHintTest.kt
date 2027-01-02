@@ -143,7 +143,8 @@ class PaperHintTest {
         },{ _,_ -> "jpeg" },{ "" })
         tutor.bind(sheet)
         suspend fun send() = tutor.confirm((tutor.prepare(request) as InkResult.Preview).value)
-        assertEquals(InkResult.Failed(InkError.BLOCKED_HINT),send())
+        val draft=(send() as InkResult.Ready).report
+        assertTrue(draft.incomplete && draft.reference.contains("x=4") && draft.practiceStatus(version)==null)
         val report = (send() as InkResult.Ready).report
         repeat(8) { report.overlays.single().hintAt(it) }
         val next = version.copy(revision=2)

@@ -53,6 +53,21 @@ class PageMotionTest {
         assertNull(pinch.zoom(10f, 8f, .25f, 5f))
     }
 
+    @Test fun overlappingContactsCanSpreadWithoutJumpingOrAddingAPage() {
+        for (initial in listOf(0f, .5f, Float.NaN)) {
+            val span = PinchSpan()
+            val scroll = ScrollIntent(8f)
+            scroll.joined()
+            span.reset(initial, .75f)
+            assertNull(span.zoom(0f, 8f, .25f, 5f))
+            assertNull(span.zoom(100f, 8f, .25f, 5f))
+            assertNull(span.zoom(107f, 8f, .25f, 5f))
+            assertEquals(1.5f, span.zoom(200f, 8f, .25f, 5f)!!, .001f)
+            scroll.drag(0f, -500f)
+            assertFalse(scroll.canPull())
+        }
+    }
+
     @Test fun missingVelocityAfterLongFrameUsesOnlyRecentConsistentTravel() {
         val tail = ScrollTail()
         tail.start(100L, 400f)

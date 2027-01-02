@@ -1,4 +1,14 @@
-# 墨学测试报告 · 2026-12-31
+# 墨学测试报告 · 2027-01-02
+
+## 1.0.92 正式版
+
+- **发布源码**　在独立目录运行 `npm ci`、`node build.mjs`。生成的课堂页面和第三方许可与正式 APK 内的对应文件逐字节一致。
+- **课堂浏览器回归**　`node test.mjs`、`node studio-core.test.mjs`、`node studio-browser.test.mjs` 均通过。使用合成资料和模拟响应，覆盖选材范围、测验引用与收题、三档抽认卡、导图折叠与定位、错题筛选及上次错因对照。未发起付费模型请求。
+- **Android 构建与 JVM 测试**　`:androidApp:assembleDebug` 通过。`:androidApp:testDebugUnitTest` 236 项、`:shared:testAndroidHostTest` 408 项、`:link:test` 33 项，合计 677 项，失败、错误、跳过均为 0。
+- **正式安装包**　`org.moxue.notes`，versionName 1.0.92，versionCode 92。V2 签名通过，未启用调试，清单、DEX 和资源未发现笔键测试页、模拟老师或离线试课入口。APK SHA-256 为 `fa7c070c8b3dc96332a433c48b06f7b5e377c334807722701b7cf9eb0be777d6`。
+- **验证范围**　发布复核未重新安装到模拟器或实体平板。上述浏览器用例验证的是交互和协议样本，未评估真实模型识别效果。
+
+## 2026-12-31 的验证记录
 
 ## 扫屏、题图与错题记忆 · 本地候选版 1.0.76
 

@@ -340,6 +340,13 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     internal val connect = ConnectTool(this)
     internal val pageHeight: Int get() = documentHeight.coerceAtLeast(1)
     internal fun pagePoint(x: Float, y: Float) = position(x, y)
+
+    /** Match onDraw, including rounded pan and the integer-height continuous page slot. */
+    internal fun paperViewport(left: Float, top: Float): InkViewport {
+        val preview = documentPreview?.takeIf { it.zoom > 0f }
+        return InkViewport(left + (preview?.left ?: drawnPan(panX)), top + drawnPan(panY),
+            width * (preview?.zoom ?: zoomValue), if (documentZoom) height.toFloat() else documentHeight * zoomValue)
+    }
     internal fun visibleLayer(id: String) = layers.any { it.id == id && it.visible }
     internal fun textBox(text: InkText) = textBounds(text).let { androidx.compose.ui.geometry.Rect(it.left, it.top, it.right, it.bottom) }
     /** What is linked to [ids]; with none, the page's connectors can still be read and redrawn through it. */
@@ -1417,7 +1424,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private fun settleFrontInkForViewport() {
         if (Build.VERSION.SDK_INT >= 29 && !writing && frontInk?.hasActive != true) frontInk?.settleForViewportChange()
     }
-    private fun canUseFrontInk() = Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated && frontInk?.isReady == true &&
+    private fun canUseFrontInk() = Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated && frontInk != null &&
         !NaturalMediaRenderer.supports(activeBrush.name) && !ink.drawsLiveInPasses(activeBrush) &&
         mode == CanvasMode.Write && !activeBrush.eraser && editable(activeLayerId) &&
         layers.lastOrNull { it.visible }?.id == activeLayerId && texts.none { it.layerId == activeLayerId }
@@ -1440,7 +1447,10 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (oldw != 0 && oldh != 0 && (w != oldw || h != oldh)) {
             paperTouch.cancel()
             if (!documentZoom) paperFling.stop()
-            finishGesture()
+            // In a scrolling sheet the document height comes from its aspect, not the
+            // measured slot. A late slot layout is not a pen lift (or a CANCEL).
+            val slotOnly = documentZoom && w == oldw && documentAspect > 0f
+            if (!slotOnly || !writing) finishGesture()
             if (documentZoom && w == oldw) settleFrontInkForViewport() else resetFrontInk()
         }
         super.onSizeChanged(w, h, oldw, oldh)
@@ -1503,7 +1513,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         // The drag is over: what it moved goes back to its place on the page.
         if (!lifting && lift.active) { cachedPage = null; contentRevision++ }
         if (!lifting) lift.clear()
-        val page = cachedPage ?: NotebookPage(id = "render-cache", strokes = lift.without(if (Build.VERSION.SDK_INT >= 29) strokes.filterNot { frontInk?.isPending(it.id) == true } else strokes, false) { it.id }, template = template,
+        val page = cachedPage ?: NotebookPage(id = "render-cache", strokes = lift.without(if (Build.VERSION.SDK_INT >= 29) frontInk?.dryStrokes(strokes) ?: strokes else strokes, false) { it.id }, template = template,
             layers = layers, texts = lift.without(texts, true) { it.id }, images = images, blocks = blocks, paperColor = paperColor, gaps = paperGaps).also { cachedPage = it }
         fun drawLive(target: Canvas) {
             if (editable(activeLayerId)) {
@@ -1950,10 +1960,9 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             return true
         }
         // Finger gestures navigate only. A palm landing beside an active pen must not move the page.
-        val hasPen = (0 until event.pointerCount).any { isStylus(event.getToolType(it)) }
         if (penDown) onPenDown?.invoke()
-        if (infiniteCanvas && !hasPen && pinchToZoomEnabled) scaler.onTouchEvent(event)
-        if (!hasPen && event.pointerCount > 1) {
+        if (infiniteCanvas && !penTouching && pinchToZoomEnabled) scaler.onTouchEvent(event)
+        if (!penTouching && event.pointerCount > 1) {
             if (!multitouch) {
                 // The two fingers of a pinch never land together. A finger that had barely moved, or had only just landed, when the
                 // second one joined was starting that pinch or a scroll: it leaves no dot and erases nothing.
@@ -2316,8 +2325,11 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         val onPage = point.x.isFinite() && point.y.isFinite() && (infiniteCanvas || (point.x in 0f..1f && point.y in 0f..1f))
         val soon = lightSamples.isEmpty() || eventTime - lightSamples.first().time <= LIGHT_MS
         if (onPage && soon && (if (threshold <= 0f) raw >= 0f else raw > threshold)) {
-            val waiting = lightSamples.toList(); lightSamples.clear()
-            waiting.forEach { sample(it.point, it.raw, it.time, it.tilt, light = true) }
+            if (lightSamples.isNotEmpty()) {
+                val waiting = lightSamples.toList()
+                lightSamples.clear()
+                waiting.forEach { sample(it.point, it.raw, it.time, it.tilt, light = true) }
+            }
             return false
         }
         if (onPage && soon && threshold > 0f && raw > threshold * LIGHT_PART) { lightSamples += LightSample(point, raw, eventTime, rawTilt); return true }

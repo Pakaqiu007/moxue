@@ -48,7 +48,13 @@ internal class PinchSpan {
     }
 
     fun zoom(span: Float, slop: Float, min: Float, max: Float): Float? {
-        if (start < 1f || !span.isFinite() || span < 1f) return null
+        if (!span.isFinite() || span < 1f) return null
+        // Two contacts may initially share a pixel. Establish a usable baseline
+        // without turning that first separation into an extreme zoom.
+        if (!start.isFinite() || start < 1f) {
+            start = span
+            return null
+        }
         if (!scaling && abs(span - start) <= slop) return null
         scaling = true
         return (initialZoom * span / start).coerceIn(min, max)

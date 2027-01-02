@@ -1,5 +1,7 @@
 package com.allient.folio
 
+import kotlinx.coroutines.ensureActive
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -17,10 +19,7 @@ import kotlin.math.roundToInt
 
 /** Origin of the live view in the overlay's coordinate space. Re-evaluate on zoom, pan or scroll. */
 internal fun InkCanvasView.inkViewport(left: Float = 0f, top: Float = 0f): InkViewport {
-    val origin = pagePoint(0f,0f)
-    val w = width * zoom
-    val h = w * pageShape
-    return InkViewport(left - origin.x * w,top - origin.y * h,w,h)
+    return paperViewport(left, top)
 }
 
 internal fun QuestionPictures.coachStem(id: String) = InkStem.Picture { withContext(historyIO) { read(id) } }
@@ -103,6 +102,13 @@ internal fun renderCoachRegionBitmap(
         drawBackground = true,
         covers = false,
     )
+    // Never let a paper re-render uncover a masked answer, including the corners and translucent fills.
+    val coverPaint = Paint().apply { color = paperArgb or Color.BLACK }
+    for (block in page.blocks) {
+        if (block.kind != InkBlock.Cover || block.layerId !in visibleLayers) continue
+        canvas.drawRect(block.x * fullPageW, block.y * fullPageH,
+            (block.x + block.width) * fullPageW, (block.y + block.height) * fullPageH, coverPaint)
+    }
     canvas.restore()
 
     if (withRuler) {
@@ -294,8 +300,9 @@ internal class RemoteCoachTransport(
 }
 
 internal suspend fun streamCoach(provider: TeachingProvider, system: String, input: String, jpeg: String?,
-                                 dispatch: () -> Unit = {}): String =
-    withTimeout(60000) {
+                                 dispatch: () -> Unit = {}): String {
+    val visible=StringBuffer()
+    return try { withTimeout(60000) {
         suspendCancellableCoroutine { pending ->
             val io = Dispatchers.IO.asExecutor()
             pending.invokeOnCancellation { io.execute { try { provider.stop() } catch (_: Exception) { /* Cancelled */ } } }
@@ -323,11 +330,12 @@ internal suspend fun streamCoach(provider: TeachingProvider, system: String, inp
                     val text = StringBuilder()
                     val collect: (String) -> Unit = { chunk ->
                         if (!pending.isActive) throw CancellationException()
+                        if(provider !is RemoteTeacher)visible.append(chunk.take((32000-visible.length).coerceAtLeast(0)))
                         if (chunk.length > 32000 - text.length) throw CoachFailure(InkError.INCOMPLETE)
                         text.append(chunk)
                     }
                     try {
-                        if (provider is RemoteTeacher) provider.stream(request,dispatch,collect)
+                        if (provider is RemoteTeacher) provider.stream(request,dispatch,collect){visible.append(it)}
                         else provider.stream(request,collect)
                     } catch (_: java.net.SocketTimeoutException) {
                         throw CoachFailure(InkError.TIMEOUT)
@@ -340,4 +348,8 @@ internal suspend fun streamCoach(provider: TeachingProvider, system: String, inp
                 })
             }
         }
+    } } catch (e:Exception){
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if(visible.isNotBlank())StudyDrafts.interrupted(visible.toString()) else throw e
     }
+}

@@ -139,6 +139,6 @@ internal object CoachStepAudit {
         if (overlays.distinctBy { it.box.bounds }.size != overlays.size) return null
         return InkReport(sheet.version,InkAction.CHECK,stem,overlays,
             InkArchive(overlays.joinToString("\n") { it.detail },topic,roots.map { it.label }.distinct()),
-            check = InkCheck(InkCheckState.ERRORS,evidence))
+            check = InkCheck(InkCheckState.ERRORS,evidence,recomputed=true))
     }
 }

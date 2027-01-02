@@ -121,7 +121,7 @@ internal fun Modifier.documentGestures(
                             if (hasPen && preview.scaling) pen.displacedDown = true
                             break
                         }
-                        val pressed = event.changes.filter { it.pressed }
+                        val pressed = if (event.changes.all { it.pressed }) event.changes else event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
                             if (!writing && (moving || intent.multi)) event.changes.forEach { it.consume() }
                             preview.finish(list, save)
@@ -189,6 +189,9 @@ internal fun Modifier.documentGestures(
                         if (writing) pen.takeFingers() else event.changes.forEach { it.consume() }
                         val committed = readZoom()
                         val live = preview.zoom.takeIf { it > 0f } ?: committed
+                        // Keep stationary samples in the velocity history, but do not remeasure
+                        // every visible page when a held pinch has not moved.
+                        if (delta == Offset.Zero && (target == null || target == live)) continue
                         if (preview.scaling || target != null || (slide && delta.x != 0f)) {
                             preview.move(list, committed, readLeft(), target ?: live, previous,
                                 if (slide) now else previous, clamp)

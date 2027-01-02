@@ -130,6 +130,7 @@ internal class InkTutorSession(
     }
 
     private suspend fun prepareRegion(s: InkSheet, request: InkRequest): InkResult {
+        if (request.canSendRegion?.invoke(s.area) == false) stale()
         val contextText = when (val stem = request.stem) {
             is InkStem.Region -> stem.contextText
             is InkStem.Text -> stem.value
@@ -163,6 +164,7 @@ internal class InkTutorSession(
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { throw CoachFailure(InkError.IMAGE) }
 
+        if (request.canSendRegion?.invoke(s.area) == false) stale()
         val preview = InkPreview(
             request = request,
             steps = s.steps,
@@ -199,12 +201,17 @@ internal class InkTutorSession(
         return InkResult.Preview(preview)
     }
 
-    private suspend fun <T> send(s: InkSheet, system: String, input: String, jpeg: String, parse: (String) -> T): T {
+    private suspend fun <T> send(
+        s: InkSheet, system: String, input: String, jpeg: String,
+        canSendRegion: ((InkRect) -> Boolean)? = null, parse: (String) -> T,
+    ): T {
         currentCoroutineContext().ensureActive()
+        if (canSendRegion?.invoke(s.area) == false) stale()
         val context = currentCoroutineContext()
         var attempts = 0
         val raw = transport.send(system,input,jpeg) {
             context.ensureActive()
+            if (canSendRegion?.invoke(s.area) == false) stale()
             synchronized(this) {
                 active(s)
                 // One compatibility fallback after an explicit thinking-parameter
@@ -260,8 +267,10 @@ internal class InkTutorSession(
         val forceSolve = preview.request.forceSolve && action == InkAction.SOLVE
         val system = CoachProtocol.regionSystem(action, forceSolve)
         val input = CoachProtocol.regionInput(action, contextText, forceSolve, preview.request.scan)
-        val report = when (val reading = send(s, system, input, preview.answerJpeg) {
-            CoachProtocol.regionReport(it, s, action, contextText, preview.request.scan?.history.orEmpty())
+        val report = when (val reading = send(s, system, input, preview.answerJpeg, preview.request.canSendRegion) {
+            StudyDrafts.presentation(it,s,action,contextText) { text ->
+                CoachProtocol.regionReport(text, s, action, contextText, preview.request.scan?.history.orEmpty())
+            }
         }) {
             is CoachReading.Unclear -> return reading.review
             is CoachReading.Clear -> reading.value
@@ -301,7 +310,7 @@ internal class InkTutorSession(
         val action = preview.request.action
         val system = if (action == InkAction.HINT) CoachProtocol.HINT else CoachProtocol.CHECK
         val report = when (val reading = send(s,system,CoachProtocol.input(text,preview.steps),preview.answerJpeg) {
-            CoachProtocol.report(it,s.version,action,text,preview.steps)
+            StudyDrafts.presentation(it,s,action,text){ content -> CoachProtocol.report(content,s.version,action,text,preview.steps) }
         }) {
             is CoachReading.Unclear -> return reading.review
             is CoachReading.Clear -> reading.value
@@ -317,7 +326,7 @@ internal class InkTutorSession(
     }
 
     // A doubtful response must not trap a manual retry in the cache.
-    private fun InkReport.reusable() = action != InkAction.CHECK || practiceStatus(version) != null
+    private fun InkReport.reusable() = !incomplete && reference.isBlank() && (action != InkAction.CHECK || practiceStatus(version) != null)
 
     private suspend fun localText(read: suspend () -> String): String = try {
         read().trim()
@@ -328,7 +337,11 @@ internal class InkTutorSession(
     catch (_: Exception) { "" }
 
     override suspend fun offline(version: InkVersion) = run(version, allowNonStrokeContent = true) { s ->
-        if (s.strokes.isNotEmpty()) {
+        // The handwriting recognizer receives complete strokes. At a cut or mask use the clipped raster only.
+        if (s.strokes.isNotEmpty() && s.page?.blocks?.none { it.kind == InkBlock.Cover } != false &&
+            s.strokes.all { it.bounds.run {
+                left >= s.area.left && right <= s.area.right && top >= s.area.top && bottom <= s.area.bottom
+            } }) {
             val text = localText { transcribe(s.strokes) }
             if (text.isNotEmpty()) return@run InkResult.Offline(version, text)
             currentCoroutineContext().ensureActive()

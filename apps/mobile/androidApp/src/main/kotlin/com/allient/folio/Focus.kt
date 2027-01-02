@@ -3,22 +3,26 @@ package com.allient.folio
 import java.text.Normalizer
 import kotlin.math.pow
 
-/** Confirmed causes only. Initial scheduling heuristics, never a probability of mastery. */
+/** Self-reports and lower-weight evidence from a correction. Initial scheduling heuristics, never a probability of mastery. */
 internal object FocusRules {
-    val weights = linkedMapOf("没方向" to 5.0, "没想到方法" to 4.8, "选错方法" to 4.6, "概念不清" to 4.4,
-        "推理或方向错" to 3.7, "会方法但执行错" to 2.5, "审题遗漏" to 2.0, "计算失误" to 1.25, "抄写笔误" to 1.0)
+    val quickCauses = listOf("思路卡壳", "公式记混", "审题漏条件", "步骤跳步", "符号/计算粗心")
+    val weights = linkedMapOf(
+        "思路卡壳" to 4.9, "公式记混" to 4.3, "步骤跳步" to 2.8, "审题漏条件" to 2.4, "符号/计算粗心" to 1.3,
+        "没方向" to 5.0, "没想到方法" to 4.8, "选错方法" to 4.6, "概念不清" to 4.4,
+        "推理或方向错" to 3.7, "会方法但执行错" to 2.5, "审题遗漏" to 2.0, "计算失误" to 1.25, "抄写笔误" to 1.0,
+    ) + CorrectionMemory.weights
     val stages = listOf("未求助","动笔前看提示","选方法时求助","中途看提示","看过解析","记不清")
     val causes = weights.keys + listOf("说不准","识别不清")
     fun steps(cause:String, wins:Int):List<String> = when {
-        cause in listOf("计算失误","抄写笔误") -> listOf("短练")
+        cause in listOf("符号/计算粗心","计算失误","抄写笔误") -> listOf("短练")
         wins>0 -> listOf("独立迁移")
-        cause in listOf("没方向","没想到方法","选错方法") -> listOf("辨认线索","选择方法","独立迁移")
+        cause in listOf("思路卡壳","没方向","没想到方法","选错方法") -> listOf("辨认线索","选择方法","独立迁移")
         else -> listOf("关键一步","独立迁移")
     }
     fun fingerprint(question:String) = Normalizer.normalize(question, Normalizer.Form.NFKC)
         .lowercase().filterNot { it.isWhitespace() || it in "。，、,?.？$\\{}" }.replace('−','-')
     data class Fact(val card:String, val day:Int, val kind:String, val result:String="", val form:String="",
-                    val attempt:String="",val cause:String="",val topic:String="",val method:String="")
+                    val attempt:String="",val cause:String="",val topic:String="",val method:String="",val automatic:Boolean=false)
     data class Rank(val score:Double,val wins:Int,val active:Boolean,val reason:String)
     fun rank(cause:String, facts:List<Fact>, today:Int, secondary:Boolean=false, mixed:Boolean=false):Rank {
         var mass=0.0
@@ -40,7 +44,7 @@ internal object FocusRules {
                 "seed" -> {
                     if(!cards.add(f.card)) continue
                     mass=(mass*.5.pow((f.day-last).coerceAtLeast(0)/35.0)+
-                        share*(if(days.add(f.day)) 1.0 else .55)*(if(f.form=="help") .7 else 1.0)).coerceAtMost(4.0)
+                        share*(if(f.automatic) .65 else 1.0)*(if(days.add(f.day)) 1.0 else .55)*(if(f.form=="help") .7 else 1.0)).coerceAtMost(4.0)
                     last=f.day
                     if(f.form=="help") help++
                     wins=0
@@ -72,6 +76,7 @@ internal object FocusRules {
         val score=(weights[cause]?:0.0)*mass*.5.pow(age/35.0)*(if(age>=when(wins){0->1;1->3;else->7})1.15 else 1.0)
         val reason=buildList {
             add(if(cards.size>1)"跨题复现 ${cards.size} 题" else "单题线索")
+            if(facts.any { it.kind=="seed" && it.automatic }) add("含自动归类 · 已降权，可改判")
             if(secondary)add("次因")
             if(help>0)add("求助 $help 次")
             if(self>0)add("自评 $self 次未作独立通过")

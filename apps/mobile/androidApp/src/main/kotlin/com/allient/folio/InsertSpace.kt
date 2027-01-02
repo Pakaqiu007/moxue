@@ -95,7 +95,7 @@ internal fun SpaceOverlay(
 ) {
     BackHandler { close() }
     val stale = "页面已变化，本次未插入"
-    var hint by remember(session) { mutableStateOf("拖圆点定位，在纸上向下拉，松手插入") }
+    var hint by remember(session) { mutableStateOf("拖圆点选位置，再在纸上往下拉") }
     if (!current()) {
         LaunchedEffect(session) { close(); error(stale) }
         return
@@ -157,7 +157,7 @@ internal class SpaceDragView(context: Context, private val session: SpaceSession
     private var preview: SpacePreview? = null
     private val lineY get() = paper.top + line * paper.height()
     private val handleX get() = shown.left + minOf(20f * density, shown.width() / 2f)
-    private val normalHint = "拖圆点定位，向下拉出空白；回拉可取消"
+    private val normalHint = "拖圆点选位置，往下拉留空，拉回取消"
 
     init { contentDescription = "插入空白预览" }
 
@@ -177,12 +177,15 @@ internal class SpaceDragView(context: Context, private val session: SpaceSession
         aligned = nearest != null
         line = nearest ?: at
         onHint(when {
-            !aligned -> "红线穿过笔迹或对象，请移到空处"
-            line != at -> "已避开跨线对象，向下拉出空白"
+            !aligned -> "这里有内容，把红线移到空白处"
+            line != at -> "已移到旁边的空白处，往下拉就能留空"
             else -> normalHint
         })
         invalidate()
     }
+
+    private fun isSpacePointer(tool: Int) = tool == MotionEvent.TOOL_TYPE_FINGER ||
+        tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_MOUSE
 
     private fun stop() {
         finger = MotionEvent.INVALID_POINTER_ID
@@ -197,11 +200,11 @@ internal class SpaceDragView(context: Context, private val session: SpaceSession
         when (event.actionMasked) {
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
                 stop()
-                onHint("本次拖动已取消，可重新下拉")
+                onHint("已取消，重新往下拉即可")
             }
             MotionEvent.ACTION_DOWN -> {
                 if (!shown.contains(event.x, event.y) || event.pointerCount != 1 ||
-                    event.getToolType(0) !in listOf(MotionEvent.TOOL_TYPE_FINGER, MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_MOUSE)) return true
+                    !isSpacePointer(event.getToolType(0))) return true
                 parent?.requestDisallowInterceptTouchEvent(true)
                 finger = event.getPointerId(0)
                 downY = event.y
@@ -219,7 +222,7 @@ internal class SpaceDragView(context: Context, private val session: SpaceSession
                     extra = if (drag < slop) 0f else drag / paper.height()
                     onHint(when {
                         overLimit() -> "最多延长到 3 倍纸高，请往回拖"
-                        extra > 0f -> "松手插入 · 高度约为当前纸高的 ${(extra * 100).roundToInt()}%"
+                        extra > 0f -> "松手插入约 ${(extra * 100).roundToInt()}% 页高，拉回取消"
                         else -> normalHint
                     })
                     invalidate()
@@ -294,7 +297,7 @@ internal class SpaceDragView(context: Context, private val session: SpaceSession
         brush.style = Paint.Style.FILL
         canvas.drawCircle(handleX, lineY, 13f * density, brush)
         brush.color = Color.WHITE; brush.strokeWidth = 1.8f * density
-        for (sign in listOf(-1f, 1f)) {
+        for (sign in -1..1 step 2) {
             val y = lineY + sign * 6f * density
             canvas.drawLine(handleX - 4f * density, lineY + sign * 2f * density, handleX, y, brush)
             canvas.drawLine(handleX + 4f * density, lineY + sign * 2f * density, handleX, y, brush)
