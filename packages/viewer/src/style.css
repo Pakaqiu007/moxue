@@ -1,11 +1,11 @@
-@font-face { font-family: "Folio Geist"; src: url(data:font/woff2;base64,%FONT%) format("woff2"); font-weight: 100 900 }
+@font-face { font-family: "Moxue Geist"; src: url(data:font/woff2;base64,%FONT%) format("woff2"); font-weight: 100 900 }
 /* The colours of FolioColors.kt, light and dark. */
 :root { --back: #fbf8f2; --side: #f6f1e6; --card: #fff; --tile: #fafafa; --ink: #1e2b28; --muted: #66716d; --line: #e6e1d6; --edge: #cbc5b8; --sage: #2f7a68; --on-sage: #fff; --soft: #e3efea; --shelf: #ded5c2; --desk: #e9e4d8; --warn: #fbeed2; --warn-ink: #5c4210; --bad: #a13a2c; --online: #1e8e3e; --offline: #c5221f; --side-width: 256px; --pad: 32px }
 @media (prefers-color-scheme: dark) { :root { --back: #14201d; --side: #0f1715; --card: #1e2b28; --tile: #2a3a36; --ink: #f6f1e6; --muted: #a3b0aa; --line: #2a3a36; --edge: #3b4d48; --sage: #7cc4b1; --on-sage: #10201c; --soft: #234339; --shelf: #3b4d48; --desk: #0f1715; --warn: #3a301a; --warn-ink: #f0dcb0; --bad: #f0a294; --online: #5bc27a; --offline: #f0736a } }
 * { box-sizing: border-box; margin: 0 }
 [hidden] { display: none !important }
 html, body, main { height: 100% }
-body { background: var(--back); color: var(--ink); font: 16px/1.45 "Folio Geist", ui-sans-serif, system-ui, sans-serif; -webkit-tap-highlight-color: transparent }
+body { background: var(--back); color: var(--ink); font: 16px/1.45 "Moxue Geist", ui-sans-serif, system-ui, sans-serif; -webkit-tap-highlight-color: transparent }
 button, input { font: inherit; color: inherit }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 16px; border: 1px solid var(--edge); border-radius: 12px; background: transparent; cursor: pointer }
 button:hover { background: var(--soft) }

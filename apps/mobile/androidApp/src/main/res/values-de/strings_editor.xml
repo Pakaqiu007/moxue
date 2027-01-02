@@ -220,7 +220,7 @@
     <string name="editor_add_link">Link hinzufügen</string>
     <string name="editor_save_pdf">Als PDF speichern</string>
     <string name="editor_save_png">Als PNG speichern</string>
-    <string name="editor_save_backup">Folio-Sicherung speichern (.folio)</string>
+    <string name="editor_save_backup">Moxue-Sicherung speichern</string>
     <string name="editor_save_backup_detail">Bearbeitbares Notizbuch inklusive lokaler Medien</string>
     <string name="editor_share_pdf">PDF teilen</string>
     <string name="editor_choose_pdf_pages">Seiten für ein PDF auswählen…</string>
@@ -436,7 +436,7 @@
     <string name="editor_font_open_site">Google Fonts öffnen</string>
     <string name="editor_font_step2">Lade sie herunter</string>
     <string name="editor_font_step2_detail">Öffne die Schriftart, tippe auf „Get font“ und dann auf „Download all“. Die Datei landet in deinen Downloads. Du musst sie weder öffnen noch entpacken.</string>
-    <string name="editor_font_step3">Füge sie zu Folio hinzu</string>
+    <string name="editor_font_step3">Füge sie zu Moxue hinzu</string>
     <string name="editor_font_step3_detail">Komm hierher zurück, tippe auf die Schaltfläche und wähle die heruntergeladene Datei: ZIP, TTF oder OTF.</string>
     <string name="editor_font_choose_file">Datei auswählen</string>
     <string name="editor_font_zip_empty">In dieser ZIP-Datei ist keine TTF- oder OTF-Schriftart.</string>
@@ -444,7 +444,7 @@
     <string name="editor_font_remove">%1$s entfernen</string>
     <string name="editor_font_not_font">Diese Datei ist keine TrueType- oder OpenType-Schriftart.</string>
     <string name="editor_font_too_large">Die Schriftart ist größer als %1$d MB.</string>
-    <string name="editor_font_unreadable">Folio konnte die Datei nicht lesen. Versuche es erneut.</string>
+    <string name="editor_font_unreadable">Moxue konnte die Datei nicht lesen. Versuche es erneut.</string>
     <string name="editor_beautify">Handschrift verschönern</string>
     <string name="editor_beautify_short">Schönschrift</string>
     <string name="editor_beautify_size">Textgröße</string>
@@ -454,7 +454,7 @@
     <string name="editor_beautify_second_none">Keine</string>
     <string name="editor_beautify_off">Verschönern ausschalten</string>
     <string name="editor_beautify_setup_title">Schönschrift einschalten</string>
-    <string name="editor_beautify_setup_text">Schönschrift macht aus deiner Handschrift beim Schreiben sauberen Text. Um sie zu lesen, muss Folio zuerst deine Sprache herunterladen.</string>
+    <string name="editor_beautify_setup_text">Schönschrift macht aus deiner Handschrift beim Schreiben sauberen Text. Um sie zu lesen, muss Moxue zuerst deine Sprache herunterladen.</string>
     <string name="editor_beautify_setup_size">Etwa 20 MB, nur einmal. Deine Notizen bleiben auf diesem Gerät.</string>
     <string name="editor_beautify_setup_downloading">%1$s wird heruntergeladen…</string>
     <string name="editor_beautify_setup_offline">Du bist offline. Verbinde dich mit dem Internet und versuche es erneut.</string>

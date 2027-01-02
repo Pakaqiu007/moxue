@@ -12,10 +12,12 @@ import kotlin.math.sin
 internal class SpacePlan(
     val page: NotebookPage,
     aspect: Float,
+    val infinite: Boolean = false,
     textBounds: (InkText) -> ClosedFloatingPointRange<Float>,
 ) {
-    private val forbidden: List<ClosedFloatingPointRange<Float>>
+    internal val forbidden: List<ClosedFloatingPointRange<Float>>
     private val textTops = FloatArray(page.texts.size)
+    fun textTop(index: Int) = textTops[index]
 
     init {
         require(aspect > 0 && aspect.isFinite())
@@ -50,20 +52,21 @@ internal class SpacePlan(
 
     // Imported PDF pages predate provenance flags. Use the same centred fit as canTakeTemplate.
     private fun isSheet(image: InkImage): Boolean =
-        image.rotation == 0f && image.height > 0f &&
+        !infinite && image.rotation == 0f && image.height > 0f &&
             (image.gaps.isNotEmpty() || image.layerId == TEMPLATE_LAYER || page.isFittedPicture(image))
 
     /** A nearby legal edge, or no line. Never jump to the far side of a large drawing. */
     fun lineAt(at: Float, reach: Float): Float? {
-        if (at !in 0f..1f) return null
-        val span = forbidden.firstOrNull { at > it.start && at < it.endInclusive } ?: return at
-        return listOf(span.start, span.endInclusive).filter { it in 0f..1f && abs(it - at) <= reach }
+        if (!at.isFinite() || (!infinite && at !in 0f..1f)) return null
+        val i = forbidden.binarySearch { if (it.endInclusive <= at) -1 else 1 }.inv()
+        val span = forbidden.getOrNull(i)?.takeIf { at > it.start } ?: return at
+        return listOf(span.start, span.endInclusive).filter { (infinite || it in 0f..1f) && abs(it - at) <= reach }
             .minByOrNull { abs(it - at) }
     }
 
     /** [line] and [extra] are fractions of the old, displayed page. Invalid requests are atomic no-ops. */
     fun insert(line: Float, extra: Float): NotebookPage? {
-        if (!extra.isFinite() || extra <= 0f || lineAt(line, 0f) != line) return null
+        if (infinite || !extra.isFinite() || extra <= 0f || lineAt(line, 0f) != line) return null
         val gaps = page.gaps.openSpace(line.toDouble(), extra.toDouble())
         if (!gaps.validPaperGaps(MAX_PAPER_SCALE)) return null
         val scale = 1.0 + extra

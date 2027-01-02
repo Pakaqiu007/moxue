@@ -79,7 +79,7 @@ class McpTest {
         assistants.allow(true)
         assertEquals(3, read("list_notes").getInt("total"))
         if (Files.getFileStore(socket.parent).supportsFileAttributeView("posix")) assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(socket.parent)))
-        for (act in listOf("open_note", "save_pdf", "add_to_tablet")) assertTrue("Use Folio" in refused(act, """{"note_id":"heart"}"""))
+        for (act in listOf("open_note", "save_pdf", "add_to_tablet")) assertTrue("Use Moxue" in refused(act, """{"note_id":"heart"}"""))
         assertNull(state.notebook); assertFalse(downloads.exists())
         // It is remembered, and a second open Folio does not take the place of the first.
         val second = Assistants(state, ViewSettings(settings), socket, scope, downloads)
@@ -252,10 +252,10 @@ class McpTest {
 
     @Test fun theCommandsFitTheirShells() {
         val mac = AssistantCommand(listOf("/Applications/My Folio's.app/Contents/MacOS/Folio", "--mcp"), windows = false)
-        assertEquals("claude mcp add --scope user folio -- '/Applications/My Folio'\\''s.app/Contents/MacOS/Folio' --mcp", mac.claudeCode)
+        assertEquals("claude mcp add --scope user moxue -- '/Applications/My Folio'\\''s.app/Contents/MacOS/Folio' --mcp", mac.claudeCode)
         val windows = AssistantCommand(listOf("C:\\Program Files\\Folio\\Folio.exe", "--mcp"), windows = true)
-        assertEquals("codex mcp add folio -- \"C:\\Program Files\\Folio\\Folio.exe\" --mcp", windows.codex)
-        val entry = readJson(windows.file).getObject("mcpServers").getObject("folio")
+        assertEquals("codex mcp add moxue -- \"C:\\Program Files\\Folio\\Folio.exe\" --mcp", windows.codex)
+        val entry = readJson(windows.file).getObject("mcpServers").getObject("moxue")
         assertEquals("C:\\Program Files\\Folio\\Folio.exe", entry.getString("command")); assertEquals("--mcp", entry.getArray("args").getString(0))
         assertTrue(windows.codex in windows.instructions && windows.file in windows.instructions)
         assertTrue(AssistantCommand(listOf("/Volumes/Folio/Folio.app/Contents/MacOS/Folio")).passing); assertFalse(mac.passing)

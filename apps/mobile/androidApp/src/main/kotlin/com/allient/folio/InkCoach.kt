@@ -2489,7 +2489,7 @@ internal fun InkCoachOverlayLayer(
     overlayOrigin: Offset,
     containerSize: IntSize,
     page: NotebookPage? = null,
-    scrollTick: Int = 0,
+    scrollTick: () -> Int = { 0 },
     onOverflowChanged: (List<Int>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -2518,7 +2518,7 @@ internal fun InkCoachOverlayLayer(
     val canShowPass = activeReport?.canShowPass(current) == true
     val checkStale = activeReport?.action == InkAction.CHECK && (coach.reportStale || activeReport.version != current)
     val visibleDocNow = remember(
-        coach.viewportTick, scrollTick, view, overlayOrigin, containerSize, view?.zoom, view?.width, view?.height,
+        coach.viewportTick, view, overlayOrigin, containerSize, view?.zoom, view?.width, view?.height,
     ) {
         computeVisibleDocRect(view, overlayOrigin, containerSize)
     }
@@ -2558,7 +2558,7 @@ internal fun InkCoachOverlayLayer(
     if (items.isEmpty() && !hasArea) return
 
     // Lightweight settled-viewport projection strictly for touch-transparent semantics anchors (ZERO drawing!).
-    val tick = coach.viewportTick + scrollTick
+    val tick = coach.viewportTick + scrollTick()
     val viewport = remember(tick, view, overlayOrigin, containerSize, view.zoom, view.width, view.height) {
         if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) null
         else {

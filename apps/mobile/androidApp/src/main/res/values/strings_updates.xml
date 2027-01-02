@@ -1,0 +1,20 @@
+<resources>
+    <string name="update_check">Check for updates</string>
+    <string name="update_title">Moxue %1$s</string>
+    <string name="update_current">Installed version %1$s</string>
+    <string name="update_latest">You are up to date.</string>
+    <string name="update_failed">Could not check for updates. Check your connection or open the release page.</string>
+    <string name="update_details">A new version is available. See the release page for details.</string>
+    <string name="update_retry">Download or verification failed. Try again or use the release page.</string>
+    <string name="update_permission">Allow Moxue to install apps in system settings. Return here to continue.</string>
+    <string name="update_install_failed">Could not start the installer. Check the system settings or open the release page.</string>
+    <string name="update_dev">This is the development app. The stable version installs separately and keeps your development data intact.</string>
+    <string name="update_browser">Open download page in browser</string>
+    <string name="update_ignore">Skip this version</string>
+    <string name="update_now">Update now</string>
+    <string name="update_get">Install stable version</string>
+    <string name="update_settings">Open settings</string>
+    <string name="update_later">Remind me later</string>
+    <string name="update_cancel">Cancel download</string>
+    <string name="update_no_handler">No app can open this page.</string>
+</resources>

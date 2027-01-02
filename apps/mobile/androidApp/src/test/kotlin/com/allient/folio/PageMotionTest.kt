@@ -99,4 +99,33 @@ class PageMotionTest {
         assertEquals(0f, speed(Float.NaN, 2), 0f)
         assertEquals(0f, speed(13f, 2), 0f)
     }
+
+    @Test fun pinchOnsetHasNoStepJumpAndIgnoresPanWobble() {
+        val pinch = PinchSpan()
+        pinch.reset(200f, 1f, 500f, 500f)
+        // Pure 2-finger pan with minor 3 px span wobble must not trigger accidental zoom.
+        assertNull(pinch.zoom(203f, 12f, .25f, 5f, 530f, 500f))
+        assertNull(pinch.zoom(212f, 12f, .25f, 5f, 500f, 500f))
+        // Crossing slop (200 -> 213 with slop 12) must ease continuously instead of jumping to 1.065.
+        val first = pinch.zoom(213f, 12f, .25f, 5f, 500f, 500f)!!
+        assertTrue("Unexpected step jump $first", first in 1.0001f..1.01f)
+        val mid = pinch.zoom(218f, 12f, .25f, 5f, 500f, 500f)!!
+        assertTrue("Mid ramp not monotonic: $mid", mid > first && mid < 1.09f)
+        // At 2*slop (224 px) exact absolute ratio is reached and preserved on reversal.
+        assertEquals(224f / 200f, pinch.zoom(224f, 12f, .25f, 5f, 500f, 500f)!!, .0001f)
+        assertEquals(1f, pinch.zoom(200f, 12f, .25f, 5f, 500f, 500f)!!, .0001f)
+    }
+
+    @Test fun pinchOriginPreservesAnchorAcrossCentredBoundaryAndRebasesOnReverse() {
+        // Viewport 1000, paper 1000, start z=0.5 centred at O=250, focus=400 -> direct z=2 target is -200.
+        val origin = PinchOrigin()
+        val o1 = origin.project(250f, 400f, 400f, 2f) // z=0.5 -> 1.0, unconstrained=100, clamped=0
+        assertEquals(100f, o1, .01f)
+        // Passing clamped 0f back while still growing must preserve unconstrained projection -> -200 (not -400).
+        val o2 = origin.project(0f, 400f, 400f, 2f) // z=1.0 -> 2.0
+        assertEquals(-200f, o2, .01f)
+        // Reversing (zooming out) rebases at the visible clamped origin immediately.
+        val back = origin.project(-150f, 400f, 400f, 0.5f)
+        assertEquals(projectAxis(-150f, 400f, 400f, 0.5f), back, .01f)
+    }
 }

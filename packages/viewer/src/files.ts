@@ -138,7 +138,7 @@ export function fileSender(link: Link, tell: Tell, here: () => Folder | undefine
 		const folder = here();
 		choose(chosen);
 		view = dialog(say.sendTitle, ...(more ? [el('fieldset', { class: 'ways' }, el('legend', {}, say.addAs),
-			way('book', 'book-open', say.asBook, say.asBookWhat, 'PDF, EPUB'), way('notebook', 'notebook-text', say.asNotebook, say.asNotebookWhat, 'PDF, EPUB, Word, PowerPoint'), way('folio', 'file-text', say.folioFile, say.asFolioWhat, '.folio')), office] : []),
+			way('book', 'book-open', say.asBook, say.asBookWhat, 'PDF, EPUB'), way('notebook', 'notebook-text', say.asNotebook, say.asNotebookWhat, 'PDF, EPUB, Word, PowerPoint'), way('folio', 'file-text', say.folioFile, say.asFolioWhat, 'Moxue')), office] : []),
 			el('div', { class: 'dropzone' }, icon('upload'), el('p', {}, more ? (folder ? say.dropInto.replace('{name}', () => folder.title) : say.dropFiles) : say.sendBody), el('button', { type: 'button', class: 'main', click: () => input.click() }, say.choose), input), rows);
 		view.box.classList.toggle('wide', more);
 		view.box.addEventListener('close', () => { view = undefined; chosen = 'book'; if (!busy) rows.replaceChildren(); });

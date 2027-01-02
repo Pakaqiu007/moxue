@@ -31,7 +31,7 @@ internal data class EditorImportNotice(val notebookId: String, val pageId: Strin
     val skippedPages: Int = 0)
 
 /** Where a dragged image was dropped (page fractions) and the page's width/height on screen. */
-internal data class ImageDrop(val x: Float, val y: Float, val pageAspect: Float)
+internal data class ImageDrop(val x: Float, val y: Float, val pageAspect: Float, val viewport: VisiblePaperViewport? = null)
 
 /** Names the copy kept when an unsaved change meets another change to the same notebook. */
 private fun unsavedCopyTitle(application: Application): (String) -> String =
@@ -98,7 +98,7 @@ internal class NotebookViewModel(application: Application) : AndroidViewModel(ap
      * Word and PowerPoint files ask first: [editableText] null means the user hasn't chosen editable text or an exact
      * picture yet; [allowFontDownload] null means the file hasn't been checked for fonts to download.
      */
-    private data class DocumentImport(val uri: Uri, val allowFontDownload: Boolean? = null, val editableText: Boolean? = null, val folderId: String? = null, val landscape: Boolean? = null)
+    private data class DocumentImport(val uri: Uri, val allowFontDownload: Boolean? = null, val editableText: Boolean? = null, val folderId: String? = null, val landscape: Boolean? = null, val photos: List<Uri> = emptyList())
     private val waitingImports = java.util.ArrayDeque<DocumentImport>()
     private val waitingLibraryImports = java.util.ArrayDeque<Uri>()
     private val completedImports = linkedMapOf<String, Notebook>()
@@ -181,6 +181,14 @@ internal class NotebookViewModel(application: Application) : AndroidViewModel(ap
     fun importDocument(uri: Uri, folderId: String? = null) {
         onMain {
             waitingImports.addLast(DocumentImport(uri, folderId = folderId))
+            startNextImport()
+        }
+    }
+
+    fun importPhotos(uris: List<Uri>, folderId: String?) {
+        if (uris.isEmpty()) return
+        onMain {
+            waitingImports.addLast(DocumentImport(uris.first(), folderId = folderId, photos = uris.toList()))
             startNextImport()
         }
     }
@@ -391,6 +399,24 @@ internal class NotebookViewModel(application: Application) : AndroidViewModel(ap
         importError = null
         worker.execute {
             try {
+                if (request.photos.isNotEmpty()) {
+                    val title = "图片笔记 " + java.text.SimpleDateFormat("MM-dd HHmmss", java.util.Locale.ROOT).format(java.util.Date())
+                    val result = imageNotebook(request.photos, title, files::copyNotebookPhoto)
+                    val note = result.note
+                    if (note == null) postMain {
+                        importError = "没有可用图片，请检查格式、文件大小或读取权限。"
+                        importing = false
+                        startNextImport()
+                    } else addImported(note, request.folderId) {
+                        importedNotebookId = note.id
+                        if (result.skipped.isNotEmpty()) android.widget.Toast.makeText(getApplication(),
+                            "已导入 ${note.pages.size} 页。第 ${result.skipped.take(8).joinToString("、")} 张等 ${result.skipped.size} 张无法读取或超过 20 MB，已跳过。",
+                            android.widget.Toast.LENGTH_LONG).show()
+                        importing = false
+                        startNextImport()
+                    }
+                    return@execute
+                }
                 val source = importSource(request.uri)
                 if (request.editableText == null && source.officeKind != null) {
                     val landscape = if (source.officeKind == OfficeRenderer.Kind.Pptx) files.pptxIsLandscape(request.uri) else null
@@ -515,18 +541,21 @@ internal class NotebookViewModel(application: Application) : AndroidViewModel(ap
                     ?: page.layers.firstOrNull { it.visible && !it.locked }
                 if (layer == null) throw UserInputException(R.string.error_import_layer, "Choose a visible, unlocked layer before inserting an image.")
                 val placed = result.pages.flatMap { it.images }.map { image ->
-                    val drop = request.drop ?: return@map image.copy(layerId = layer.id)
-                    // importImages fitted the image to a 1200×1920 page; recover its pixel ratio and size it for the page on screen.
-                    val imageRatio = image.width * 1200f / (image.height * 1920f)
-                    var w = 0.5f; var h = w * drop.pageAspect / imageRatio
-                    if (h > 0.6f) { h = 0.6f; w = h * imageRatio / drop.pageAspect }
-                    image.copy(layerId = layer.id, width = w, height = h,
-                        x = (drop.x - w / 2f).coerceIn(0f, (1f - w).coerceAtLeast(0f)), y = (drop.y - h / 2f).coerceIn(0f, (1f - h).coerceAtLeast(0f)))
+                    val drop = request.drop
+                    val viewport = drop?.viewport ?: VisiblePaperViewport(
+                        pageShape = drop?.let { 1f / it.pageAspect } ?: 1.6f, infiniteCanvas = target.infiniteCanvas)
+                    ImageStickerEngine.fitted(image, viewport,
+                        drop?.let { androidx.compose.ui.geometry.Offset(it.x, it.y) }).copy(layerId = layer.id)
                 }
                 val changed = page.copy(images = page.images + placed)
                 target.copy(pages = target.pages.map { if (it.id == page.id) changed else it })
             }
-            "pdf" -> target.copy(pages = target.pages + result.pages, lastViewedPageId = result.pages.firstOrNull()?.id ?: target.lastViewedPageId)
+            "pdf" -> {
+                (result.pages as? ImportedPages)?.outlines?.takeIf { it.isNotEmpty() }?.let { outlines ->
+                    NotebookOutlineStore.savePdfOutlines(getApplication(), target.id, outlines, append = true)
+                }
+                target.copy(pages = target.pages + result.pages, lastViewedPageId = result.pages.firstOrNull()?.id ?: target.lastViewedPageId)
+            }
             "page-image" -> target.copy(pages = target.pages + result.pages.map { source ->
                 source.copy(template = "blank", strokes = emptyList(), texts = emptyList(), images = source.images.map { it.copy(layerId = "ink") }, layers = listOf(InkLayer(id = "ink", name = "Layer 1")))
             }, lastViewedPageId = result.pages.firstOrNull()?.id ?: target.lastViewedPageId)
@@ -570,7 +599,7 @@ internal class NotebookViewModel(application: Application) : AndroidViewModel(ap
             }
         }
         val mime = runCatching { application.contentResolver.getType(uri) }.getOrNull().orEmpty()
-        val title = name.substringBeforeLast('.', name).ifBlank { AppLocales.resources(application).getString(R.string.default_imported_notebook) }
+        val title = DocumentTitles.clean(name, AppLocales.resources(application).getString(R.string.default_imported_notebook))
         return ImportSource(title, mime, name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT))
     }
 
@@ -608,7 +637,11 @@ internal class NotebookViewModel(application: Application) : AndroidViewModel(ap
         val mime = source.mime
         val extension = source.extension
         return when {
-            mime == "application/pdf" || extension == "pdf" -> files.importPdfPages(uri).let { Notebook(title = title, pages = it.pages, pageAspect = it.pageAspect) }
+            mime == "application/pdf" || extension == "pdf" -> files.importPdfPages(uri).let { imported ->
+                Notebook(title = title, pages = imported.pages, pageAspect = imported.pageAspect).also { note ->
+                    if (imported.outlines.isNotEmpty()) NotebookOutlineStore.savePdfOutlines(getApplication(), note.id, imported.outlines)
+                }
+            }
             mime == "application/epub+zip" || extension == "epub" -> files.importEpubPages(uri).let { (bookTitle, pages) -> Notebook(title = bookTitle ?: title, pages = pages) }
             source.officeKind != null -> files.importOfficePages(uri, source.officeKind, allowFontDownload, editableText, landscape).let { Notebook(title = title, pages = it.pages, pageAspect = it.pageAspect) }
             mime == LEGACY_WORD_MIME || extension == "doc" -> Notebook(title = title, pages = files.importLegacyOfficePages(uri, powerPoint = false))

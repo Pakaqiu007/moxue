@@ -48,7 +48,7 @@ class FolioArchives(private val media: String, private val scratch: String) {
     /** Writes the whole library to a new archive: every notebook and folder, and each book's details and marks. */
     @Throws(Exception::class)
     fun exportLibrary(notebooks: List<Notebook>, settings: LibrarySettings, books: List<ImportedBook>): String =
-        writeArchive("Folio Library Backup") { directory, assets ->
+        writeArchive("Moxue Library Backup") { directory, assets ->
             if (notebooks.size + 2 > BackupSizes.MAX_BACKUP_ENTRIES) throw ArchiveException("The library holds too many notebooks")
             val manifest = directory / "manifest.json"
             files.write(manifest) { writeUtf8(ArchiveJson.manifest("library", nowMillis(), notebooks.size, "libraryPath", "library.json.zst")) }
@@ -120,7 +120,7 @@ class FolioArchives(private val media: String, private val scratch: String) {
         try {
             files.createDirectories(directory)
             files.createDirectories(media.toPath())
-            val zip = try { files.openZip(path.toPath()) } catch (_: okio.IOException) { throw ArchiveException("This is not a Folio file") }
+            val zip = try { files.openZip(path.toPath()) } catch (_: okio.IOException) { throw ArchiveException("This is not a Moxue file") }
             val entries = zip.listRecursively("/".toPath()).filter { zip.metadata(it).isRegularFile }
                 .associateBy { it.toString().removePrefix("/") }
             if (entries.size > BackupSizes.MAX_BACKUP_ENTRIES) throw ArchiveException("The file holds too many files")
@@ -142,7 +142,7 @@ class FolioArchives(private val media: String, private val scratch: String) {
             val reader = NotebookJsonReader()
             val manifest = reader.metadata(text("manifest.json", limits.metadataBytes))
             if (manifest.optString("format") !in setOf(ArchiveFormat.ARCHIVE, ArchiveFormat.LEGACY_ARCHIVE) || manifest.optInt("formatVersion") != 1) {
-                throw ArchiveException("This Folio file is from a version this app can't read")
+                throw ArchiveException("This Moxue file is from a version this app can't read")
             }
 
             val assets = mutableMapOf<String, String>()

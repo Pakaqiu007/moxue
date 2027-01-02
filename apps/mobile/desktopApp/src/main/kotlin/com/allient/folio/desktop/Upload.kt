@@ -113,7 +113,7 @@ private fun WayCard(to: AddAs, chosen: Boolean, modifier: Modifier, onClick: () 
     when (to) {
         AddAs.Book -> { icon = Lucide.BookOpen; title = stringResource(Res.string.upload_book); what = stringResource(Res.string.upload_book_what); kinds = "PDF, EPUB" }
         AddAs.Notebook -> { icon = Lucide.NotebookText; title = stringResource(Res.string.upload_notebook); what = stringResource(Res.string.upload_notebook_what); kinds = "PDF, EPUB, Word, PowerPoint" }
-        AddAs.Folio -> { icon = Lucide.FileText; title = stringResource(Res.string.upload_folio); what = stringResource(Res.string.upload_folio_what); kinds = ".folio" }
+        AddAs.Folio -> { icon = Lucide.FileText; title = stringResource(Res.string.upload_folio); what = stringResource(Res.string.upload_folio_what); kinds = "Moxue" }
     }
     val shape = RoundedCornerShape(12.dp)
     Column(modifier.pressable(shape, Role.RadioButton, onClick).background(if (chosen) FolioColors.AccentSoft else FolioColors.Surface).border(if (chosen) 2.dp else 1.dp, if (chosen) FolioColors.Sage else FolioColors.Line, shape)

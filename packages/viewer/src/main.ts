@@ -28,10 +28,10 @@ async function denied() {
 	return false;
 }
 
-const brand = () => el('div', { class: 'brand' }, mark(), 'Folio');
+const brand = () => el('div', { class: 'brand' }, mark(), 'Moxue');
 
 function start(problem?: keyof Strings, typed = fromTablet ? location.host : remembered()) {
-	document.title = `Folio - ${say.title}`;
+	document.title = `Moxue - ${say.title}`;
 	const field = el('input', { id: 'address', inputmode: 'decimal', autocomplete: 'off', spellcheck: 'false', placeholder: '192.168.1.20', value: typed });
 	const status = el('p', { role: 'alert', class: 'note', hidden: !problem }, problem ? say[problem] : '');
 	const form = el('form', { submit: (event) => {

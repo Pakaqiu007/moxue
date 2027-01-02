@@ -11,14 +11,14 @@
     <string name="sync_never">Noch nicht synchronisiert</string>
     <string name="sync_now">Jetzt synchronisieren</string>
     <string name="sync_switch">Notizen mit einem Ordner synchronisieren</string>
-    <string name="sync_switch_detail">Jede Notiz ist eine .folio-Datei im Ordner. Notizen deiner anderen Geräte werden hier hinzugefügt.</string>
+    <string name="sync_switch_detail">Jede Notiz ist eine Moxue-Datei im Ordner. Notizen deiner anderen Geräte werden hier hinzugefügt.</string>
     <string name="sync_folder">Ordner</string>
     <string name="sync_change_folder">Ordner ändern</string>
     <string name="sync_problems">Nicht synchronisiert</string>
     <string name="sync_how_title">So geht es mit Syncthing</string>
     <string name="sync_how_1">Installiere auf jedem Gerät Syncthing oder ein anderes Programm, das einen Ordner zwischen Geräten kopiert, und teile damit einen Ordner.</string>
     <string name="sync_how_2">Wähle diesen Ordner hier aus, auf jedem Gerät.</string>
-    <string name="sync_how_3">Folio schreibt einige Sekunden nach deiner letzten Änderung in den Ordner und sucht nach neuen Versionen, wenn du es öffnest, zurückkehrst oder auf „Jetzt synchronisieren“ tippst.</string>
+    <string name="sync_how_3">Moxue schreibt einige Sekunden nach deiner letzten Änderung in den Ordner und sucht nach neuen Versionen, wenn du es öffnest, zurückkehrst oder auf „Jetzt synchronisieren“ tippst.</string>
     <string name="sync_rules_title">Gut zu wissen</string>
     <string name="sync_rule_both">Eine auf zwei Geräten geänderte Notiz wird zu zwei Notizen. Nichts geht verloren.</string>
     <string name="sync_rule_delete">Löschen wird nicht übertragen: Eine hier gelöschte Notiz bleibt auf deinen anderen Geräten, und ihre Datei bleibt im Ordner.</string>

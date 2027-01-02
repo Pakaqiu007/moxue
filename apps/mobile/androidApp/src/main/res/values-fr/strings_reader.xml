@@ -277,10 +277,10 @@
     <string name="board_done">OK</string>
     <string name="board_share_title">Partager le tableau</string>
     <string name="board_link_help">Les personnes disposant de ce lien voient le tableau et y dessinent en direct, depuis n\'importe quel navigateur. La session est chiffrée de bout en bout.</string>
-    <string name="board_clip_label">Tableau en direct Folio</string>
+    <string name="board_clip_label">Tableau en direct Moxue</string>
     <string name="board_copied">Copié</string>
     <string name="board_copy_link">Copier le lien</string>
-    <string name="board_join_message">Rejoignez mon tableau Folio : %1$s</string>
+    <string name="board_join_message">Rejoignez mon tableau Moxue : %1$s</string>
     <string name="board_send_live_link">Envoyer le lien en direct</string>
     <string name="board_send_link">Envoyer le lien…</string>
     <string name="board_stop_session">Arrêter la session…</string>
@@ -309,7 +309,7 @@
     <string name="board_retry">Réessayer</string>
     <string name="board_webview_missing_title">Le WebView système est absent</string>
     <string name="board_webview_missing_detail">Les tableaux en direct ont besoin du WebView système d’Android, absent ou désactivé sur cet appareil. Installez-le ou activez-le, puis rouvrez le tableau.</string>
-    <string name="board_update_webview">Ouvrir la page du WebView</string>
+    <string name="board_update_webview">Ouvrir les paramètres des applications</string>
     <string name="reader_contents_collapse_all">Replier toutes les sections</string>
     <string name="reader_contents_expand_all">Déplier toutes les sections</string>
     <string name="reader_contents_order_last">Ordre : de la fin au début</string>

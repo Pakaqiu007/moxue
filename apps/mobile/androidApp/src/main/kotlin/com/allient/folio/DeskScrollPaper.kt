@@ -29,6 +29,7 @@ internal fun documentFit(fit: String, width: Int, height: Int, aspect: Float) =
 internal fun DeskScrollPaper(
     note: Notebook, editor: DeskPage, desk: StudyDesk, reading: DeskReading, size: IntSize,
     aspect: Float, fingerDrawing: Boolean, saved: TabPageHistory.Scroll?, coach: InkCoachState?,
+    shortcuts: TapShortcuts? = null,
     paper: @Composable (NotebookPage, Modifier, (InkCanvasView) -> Unit) -> Unit,
 ) {
     val first = remember { note.pages.indexOfFirst { it.id == saved?.firstId } }
@@ -85,7 +86,8 @@ internal fun DeskScrollPaper(
                 minOf(it.offset + it.size, layout.viewportEndOffset) - maxOf(it.offset, layout.viewportStartOffset)
             }?.key as? String
         }.collect { id ->
-            if (id != null && desk.id == note.id && current.pageId != id && current.view?.writing != true)
+            val paneMatches = current.paneId?.let { desk.paneById(it)?.noteId == note.id } ?: (desk.id == note.id)
+            if (id != null && paneMatches && current.pageId != id && current.view?.writing != true)
                 current.focusPage(desk, id)
         }
     }
@@ -98,6 +100,9 @@ internal fun DeskScrollPaper(
         reading.mode !in listOf(CanvasMode.FreeZoom, CanvasMode.ZoomWindow, CanvasMode.Cover)
     val base = (width * aspect).toInt().coerceAtLeast(1).toFloat()
     LazyColumn(state = list, userScrollEnabled = false, modifier = Modifier.fillMaxSize()
+        .tapShortcuts(shortcuts, editor.paneId ?: MAIN_PANE_ID) {
+            pen.blocksNavigation(android.os.SystemClock.uptimeMillis())
+        }
         .documentRuler(ruler, reading.ruler, { zoom }, pen::blocks)
         .documentGestures(list, preview, pen, oneFinger = swipe, slide = true, pinch = reading.pinch,
             writing = writing, zoomRange = .25f..5f, zoom = { zoom }, left = { bound(pan, zoom) },
@@ -110,7 +115,7 @@ internal fun DeskScrollPaper(
             val height = base * page.heightScale
             paper(page, Modifier.sheetSlot(preview, height, zoom).fillMaxWidth()
                 .height(with(density) { (height * zoom).toDp() })) { view ->
-                view.penState = if (writing) pen else null
+                view.penState = if (reading.mode !in listOf(CanvasMode.FreeZoom, CanvasMode.ZoomWindow, CanvasMode.Cover)) pen else null
                 view.documentRuler = ruler
                 view.documentPreview = preview
                 view.pageSeam.visible = !reading.seamless && index < note.pages.lastIndex

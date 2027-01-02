@@ -15,18 +15,18 @@
     <string name="web_open_in_browser">Ouvrir dans votre navigateur</string>
     <string name="web_search_with">Rechercher avec</string>
     <string name="web_clear">Effacer les données de navigation</string>
-    <string name="web_clear_detail">Oublie les cookies, connexions, l’historique et les fichiers que les sites ont gardés dans le mini-navigateur de Folio. Vos notes et tableaux en direct ne changent pas.</string>
+    <string name="web_clear_detail">Oublie les cookies, connexions, l’historique et les fichiers que les sites ont gardés dans le mini-navigateur de Moxue. Vos notes et tableaux en direct ne changent pas.</string>
     <string name="web_clear_confirm">Effacer</string>
     <string name="web_cleared">Données de navigation effacées</string>
     <string name="web_start">Cherchez quelque chose</string>
     <string name="web_start_detail">Les pages s’ouvrent ici, à côté de votre note. Sélectionnez des mots d’une page pour les ajouter à la note, ou maintenez le doigt sur une image pour l’ajouter.</string>
-    <string name="web_missing">Cet appareil n’a pas Android System WebView, ou il est en cours de mise à jour. Folio en a besoin pour afficher des pages web.</string>
+    <string name="web_missing">Cet appareil n’a pas Android System WebView, ou il est en cours de mise à jour. Moxue en a besoin pour afficher des pages web.</string>
     <string name="web_problem">La page ne s’est pas ouverte</string>
     <string name="web_problem_detail">Vérifiez l’adresse et votre connexion internet.</string>
-    <string name="web_problem_secure">Ce site n’a pas de connexion sécurisée (https), Folio ne l’ouvre donc pas. Vous pouvez l’ouvrir dans votre navigateur.</string>
-    <string name="web_link_refused">Folio n’ouvre pas ce type de lien</string>
+    <string name="web_problem_secure">Ce site n’a pas de connexion sécurisée (https), Moxue ne l’ouvre donc pas. Vous pouvez l’ouvrir dans votre navigateur.</string>
+    <string name="web_link_refused">Moxue n’ouvre pas ce type de lien</string>
     <string name="web_no_downloads">Impossible de télécharger des fichiers ici. Ouvrez la page dans votre navigateur pour les télécharger.</string>
-    <string name="web_no_permissions">Les sites ne peuvent pas utiliser l’appareil photo ni le micro dans Folio</string>
+    <string name="web_no_permissions">Les sites ne peuvent pas utiliser l’appareil photo ni le micro dans Moxue</string>
     <string name="web_no_app">Aucune app de cet appareil ne peut l’ouvrir</string>
     <string name="web_gone">La page a cessé de fonctionner et a été rouverte</string>
     <string name="web_outside_title">Ouvrir dans une autre app ?</string>
@@ -37,7 +37,7 @@
     <string name="web_text_added">Texte ajouté à la note</string>
     <string name="web_text_cut">Ce qui tient sur la page a été ajouté. Sélectionnez un passage plus court pour le reste.</string>
     <string name="web_picture_title">Ajouter cette image à la note ?</string>
-    <string name="web_picture_detail">Folio la télécharge et la place au milieu de la page.</string>
+    <string name="web_picture_detail">Moxue la télécharge et la place au milieu de la page.</string>
     <string name="web_picture_add">Ajouter l’image</string>
     <string name="web_picture_adding">Ajout de l’image…</string>
     <string name="web_picture_failed">L’image n’a pas pu être ajoutée</string>
@@ -52,6 +52,6 @@
     <string name="web_loading">Chargement de %1$s…</string>
     <string name="web_says">%1$s indique</string>
     <string name="web_says_stop">Arrêter les messages</string>
-    <string name="web_problem_certificate">Ce site ne peut pas prouver son identité : son certificat de sécurité n’est pas valide. Quelqu’un pourrait se faire passer pour lui, donc Folio ne l’ouvre pas.</string>
-    <string name="web_problem_stopped">La page s’arrêtait sans cesse ou bloquait l’écran, donc Folio l’a fermée.</string>
+    <string name="web_problem_certificate">Ce site ne peut pas prouver son identité : son certificat de sécurité n’est pas valide. Quelqu’un pourrait se faire passer pour lui, donc Moxue ne l’ouvre pas.</string>
+    <string name="web_problem_stopped">La page s’arrêtait sans cesse ou bloquait l’écran, donc Moxue l’a fermée.</string>
 </resources>

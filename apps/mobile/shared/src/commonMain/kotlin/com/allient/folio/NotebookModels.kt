@@ -91,6 +91,11 @@ data class InkImage(
     val z: Float = 0f,
     /** Empty strips in the source picture, before any flip or rotation. */
     val gaps: List<PaperGap> = emptyList(),
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val transparentWhite: Boolean = false,
 )
 
 /**
@@ -197,8 +202,21 @@ fun pageHeightRatio(pageAspect: Float): Float = if (pageAspect in WIDE_PAGE_ASPE
 fun landscapePageAspect(width: Int, height: Int): Float =
     if (width > height && width > 0 && height > 0) (height.toFloat() / width).coerceIn(WIDE_PAGE_ASPECT_RANGE) else 0f
 
+/** A node in a document's hierarchical table of contents (e.g., extracted from a PDF's /Outlines). */
+data class DocOutlineNode(
+    val id: String = newId(),
+    val title: String,
+    val pageIndex: Int? = null,
+    val pageId: String? = null,
+    val children: List<DocOutlineNode> = emptyList(),
+)
+
 /** Imported pages and the page shape they were laid out for ([Notebook.pageAspect], 0 = portrait). */
-class ImportedPages(val pages: List<NotebookPage>, val pageAspect: Float = 0f) : List<NotebookPage> by pages
+class ImportedPages(
+    val pages: List<NotebookPage>,
+    val pageAspect: Float = 0f,
+    val outlines: List<DocOutlineNode> = emptyList(),
+) : List<NotebookPage> by pages
 
 /** The notebook's own page shape, or null for the device's portrait page. */
 val Notebook.widePageAspect: Float? get() = pageAspect.takeIf { !infiniteCanvas && it in WIDE_PAGE_ASPECT_RANGE }

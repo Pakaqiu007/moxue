@@ -35,6 +35,7 @@ internal class FrontBufferedInkController(
     private val transform = Matrix()
     private val pending = linkedMapOf<InProgressStrokeId, InkStroke>()
     private val delayedOpaqueFinish = linkedMapOf<InProgressStrokeId, Runnable>()
+    private var surfaceVoted = false
     private var attached = false
     private var eagerInitDone = false
     private var pendingResetAfterActive = false
@@ -106,11 +107,21 @@ internal class FrontBufferedInkController(
             host.addView(it, FrameLayout.LayoutParams(match))
         }
         eagerInitDone = false
+        surfaceVoted = false
         view.post {
             if (attached && authoring === view && view.isAttachedToWindow) {
                 view.eagerInit()
                 eagerInitDone = true
+                voteChildSurface(view)
             }
+        }
+    }
+
+    private fun voteChildSurface(view: View) {
+        if (surfaceVoted) return
+        findSurfaceView(view)?.let { sv ->
+            surfaceVoted = true
+            HighRefreshRate.voteSurfaceView(sv)
         }
     }
 
@@ -128,6 +139,7 @@ internal class FrontBufferedInkController(
      */
     private fun place() {
         val frame = frame ?: return
+        authoring?.let(::voteChildSurface)
         if (hasActive || hasPending) return
         frame.moveOverWindow(host)
     }

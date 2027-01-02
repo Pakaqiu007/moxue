@@ -33,6 +33,8 @@ internal class DocumentPreview {
         private set
     var left = 0f
         private set
+    var gliding = false
+        private set
     private val views = WeakHashMap<View, Unit>()
     fun attach(view: View) { views[view] = Unit }
     private val beforePinch = WeakHashMap<View, Int>()
@@ -40,12 +42,34 @@ internal class DocumentPreview {
     fun topBeforePinch(view: View): Int? = beforePinch[view]
     private fun redraw() { for (view in views.keys) if (view.isAttachedToWindow) view.invalidate() }
 
+    fun setGliding(active: Boolean) {
+        if (gliding == active) return
+        gliding = active
+        if (!active) {
+            for (view in views.keys) {
+                if (view is InkCanvasView && view.isAttachedToWindow) view.onDocumentGlideSettled()
+            }
+        }
+    }
+
+    fun pdfReach(scale: Float, fallback: Float): Float {
+        var largest = -1f
+        for (v in views.keys) if (v is PdfPageReaderView && v.isAttachedToWindow && v.width > 0)
+            largest = maxOf(largest, v.horizontalReach(scale))
+        return if (largest < 0f) fallback else largest
+    }
+
     private var anchor: SheetAnchor? = null
     private var originalZoom = 1f
     private var focus = 0f
     private var projectedLeft = 0f
     private var wasExpanding = false
     private var lastLayout: Any? = null
+    private var lastIndex = -1
+    private var lastOffset = 0
+    private var lastHeight = 0
+    var residualY by mutableFloatStateOf(0f)
+        private set
 
     fun move(
         list: LazyListState, currentZoom: Float, currentLeft: Float, target: Float,
@@ -82,7 +106,7 @@ internal class DocumentPreview {
             focus = from.y
         }
         val point = anchor
-        if (point != null) {
+        if (point != null && (target != previous || from.y != to.y)) {
             // A zoom out near either end can be clamped by the list. Rebase on the actual
             // measured position once, so reversing direction does not have to undo invisible travel.
             val measured = list.layoutInfo
@@ -96,7 +120,17 @@ internal class DocumentPreview {
             }
             lastLayout = measured
             focus = projectAxis(focus, from.y, to.y, factor)
-            list.requestScrollToItem(point.index, point.offset(target / originalZoom, focus))
+            val height = (point.size * (target / originalZoom)).roundToInt().coerceAtLeast(1)
+            val precise = (point.focus - point.top) / point.size.coerceAtLeast(1) * height - focus
+            val offset = precise.roundToInt()
+            // Placement alone handles the fractional part. Never feed rounded Y back into focus.
+            residualY = if (list.canScrollBackward && list.canScrollForward) offset - precise else 0f
+            if (point.index != lastIndex || offset != lastOffset || height != lastHeight) {
+                lastIndex = point.index
+                lastOffset = offset
+                lastHeight = height
+                list.requestScrollToItem(point.index, offset)
+            }
         }
         wasExpanding = growing
         if (zoom != target || left != nextLeft) {
@@ -108,6 +142,15 @@ internal class DocumentPreview {
 
     val scaling get() = anchor != null
 
+    // Only the left edge changes during a glide. Keep it off the Compose
+    // measure path. Newly attached pages also read this projection on draw.
+    fun glide(scale: Float, x: Float) {
+        if (zoom == scale && left == x) return
+        left = x
+        zoom = scale
+        redraw()
+    }
+
     fun finish(list: LazyListState, commit: ((Float, Float) -> Unit)?) {
         if (zoom == 0f) return
         if (commit == null) {
@@ -115,10 +158,20 @@ internal class DocumentPreview {
             anchor?.let { list.requestScrollToItem(it.index, -it.top) }
         } else {
             beforePinch.clear()
+            // A new DOWN may already be in the Initial pass. Update native
+            // hit testing before that event, without waiting for recomposition.
+            if (!scaling) for (view in views.keys) {
+                when (view) {
+                    is InkCanvasView -> view.applyDocumentViewport(zoom, left)
+                    is PdfPageReaderView -> view.settlePan(left)
+                }
+            }
             commit(zoom, left)
         }
         anchor = null
         lastLayout = null
+        lastIndex = -1
+        residualY = 0f
         wasExpanding = false
         projectedLeft = 0f
         zoom = 0f
@@ -167,7 +220,8 @@ internal fun Modifier.sheetSlot(preview: DocumentPreview, baseHeightPx: Float, c
         layout(page.width, slotHeight) {
             page.placeWithLayer(0, 0) {
                 transformOrigin = TransformOrigin(0f, 0f)
-                scaleY = slotHeight.toFloat() / page.height.coerceAtLeast(1)
+                translationY = preview.residualY
+            scaleY = slotHeight.toFloat() / page.height.coerceAtLeast(1)
             }
         }
     }

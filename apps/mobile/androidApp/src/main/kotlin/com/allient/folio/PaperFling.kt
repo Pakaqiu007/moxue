@@ -1,70 +1,82 @@
 package com.allient.folio
 
+import android.view.Choreographer
 import android.view.MotionEvent
-import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
-import android.widget.OverScroller
-import kotlin.math.roundToInt
 
-/** A single page has no parent scrollable. A fling only translates its paper, never the pager. */
+/** The native pan stays in Float coordinates and never asks the pager to turn. */
 internal class PaperFling(
     private val view: View,
-    private val move: (Float, Float) -> Boolean,
+    private val move: (PaperMotion) -> Unit,
     private val settled: () -> Unit,
-) : Runnable {
+) : Choreographer.FrameCallback {
     private val config = ViewConfiguration.get(view.context)
-    private val scroller = OverScroller(view.context)
-    private var tracker: VelocityTracker? = null
-    private var lastMove = 0L
-    private var x = 0
-    private var y = 0
-    private var running = false
+    private val motion = PaperMotion(config.scaledMaximumFlingVelocity.toDouble())
+    private val velocity = NavigationVelocity(config.scaledTouchSlop.toFloat())
+    private val clock = Choreographer.getInstance()
+    val active: Boolean get() = motion.running
 
     fun stop() {
-        tracker?.recycle()
-        tracker = null
-        if (!running) return
-        view.removeCallbacks(this)
-        scroller.forceFinished(true)
-        running = false
+        val running = motion.running
+        motion.stop()
+        velocity.reset()
+        if (running) settle()
+    }
+
+    private fun settle() {
+        clock.removeFrameCallback(this)
         settled()
     }
 
     fun sample(event: MotionEvent) {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN || event.pointerCount != 1 ||
-            event.actionMasked == MotionEvent.ACTION_CANCEL) stop()
-        if (event.pointerCount != 1 || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) return
-        if (event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_DOWN) {
-            val velocity = tracker ?: VelocityTracker.obtain().also { tracker = it }
-            velocity.addMovement(event)
-            lastMove = event.eventTime
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_CANCEL || event.flags and MotionEvent.FLAG_CANCELED != 0 ||
+            event.pointerCount > 2 || (0 until event.pointerCount).any { event.getToolType(it) != MotionEvent.TOOL_TYPE_FINGER }) {
+            stop()
+            velocity.cancel()
+            return
         }
+        if (action == MotionEvent.ACTION_DOWN) {
+            val running = motion.running
+            motion.down(event.eventTime, true)
+            velocity.reset()
+            if (running) settle()
+        }
+        if (event.pointerCount == 2) {
+            if (action == MotionEvent.ACTION_POINTER_UP) {
+                val other = 1 - event.actionIndex
+                velocity.survivor(event.eventTime, event.getX(other), event.getY(other))
+                return
+            }
+            val x = (event.x + event.getX(1)) * .5f
+            val y = (event.y + event.getY(1)) * .5f
+            if (action == MotionEvent.ACTION_POINTER_DOWN) velocity.join(event.eventTime, x, y)
+            else if (action == MotionEvent.ACTION_MOVE) {
+                for (i in 0 until event.historySize) velocity.add(event.getHistoricalEventTime(i),
+                    (event.getHistoricalX(0, i) + event.getHistoricalX(1, i)) * .5f,
+                    (event.getHistoricalY(0, i) + event.getHistoricalY(1, i)) * .5f)
+                velocity.add(event.eventTime, x, y)
+            }
+            return
+        }
+        if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_DOWN) return
+        for (i in 0 until event.historySize) {
+            velocity.add(event.getHistoricalEventTime(i), event.getHistoricalX(i), event.getHistoricalY(i))
+        }
+        velocity.add(event.eventTime, event.x, event.y)
     }
 
     fun release(time: Long) {
-        val velocity = tracker ?: return
-        velocity.computeCurrentVelocity(1000)
-        fun speed(v: Float) = releaseSpeed(v, lastMove, time, config.scaledMinimumFlingVelocity.toFloat(),
-            config.scaledMaximumFlingVelocity.toFloat()).roundToInt()
-        val vx = speed(velocity.xVelocity)
-        val vy = speed(velocity.yVelocity)
-        stop()
-        if (!view.isAttachedToWindow || (vx == 0 && vy == 0)) return
-        x = 0
-        y = 0
-        scroller.fling(0, 0, vx, vy, Int.MIN_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MAX_VALUE)
-        running = true
-        view.postOnAnimation(this)
+        if (!view.isAttachedToWindow) return
+        val launch = velocity.estimate(time)
+        velocity.reset()
+        if (motion.start(launch, time, System.nanoTime())) clock.postFrameCallback(this)
     }
 
-    override fun run() {
-        if (!scroller.computeScrollOffset()) { stop(); return }
-        val dx = scroller.currX - x
-        val dy = scroller.currY - y
-        x = scroller.currX
-        y = scroller.currY
-        if ((dx != 0 || dy != 0) && !move(dx.toFloat(), dy.toFloat())) stop()
-        else view.postOnAnimation(this)
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!motion.running) return
+        if (motion.step(frameTimeNanos)) move(motion)
+        if (motion.running) clock.postFrameCallback(this) else settle()
     }
 }

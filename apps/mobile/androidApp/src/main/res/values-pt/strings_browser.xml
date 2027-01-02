@@ -15,18 +15,18 @@
     <string name="web_open_in_browser">Abrir no seu navegador</string>
     <string name="web_search_with">Pesquisar com</string>
     <string name="web_clear">Limpar dados de navegação</string>
-    <string name="web_clear_detail">Esquece os cookies, logins, histórico e arquivos que os sites guardaram no mininavegador do Folio. Suas notas e quadros ao vivo não mudam.</string>
+    <string name="web_clear_detail">Esquece os cookies, logins, histórico e arquivos que os sites guardaram no mininavegador do Moxue. Suas notas e quadros ao vivo não mudam.</string>
     <string name="web_clear_confirm">Limpar</string>
     <string name="web_cleared">Dados de navegação limpos</string>
     <string name="web_start">Pesquise algo</string>
     <string name="web_start_detail">As páginas abrem aqui, ao lado da sua nota. Selecione palavras de uma página para adicioná-las à nota ou mantenha pressionada uma imagem para adicioná-la.</string>
-    <string name="web_missing">Este dispositivo não tem o Android System WebView, ou ele está sendo atualizado. O Folio precisa dele para mostrar páginas da web.</string>
+    <string name="web_missing">Este dispositivo não tem o Android System WebView, ou ele está sendo atualizado. O Moxue precisa dele para mostrar páginas da web.</string>
     <string name="web_problem">A página não abriu</string>
     <string name="web_problem_detail">Verifique o endereço e sua conexão com a internet.</string>
-    <string name="web_problem_secure">Este site não tem conexão segura (https), então o Folio não o abre. Você ainda pode abri-lo no seu navegador.</string>
-    <string name="web_link_refused">O Folio não abre este tipo de link</string>
+    <string name="web_problem_secure">Este site não tem conexão segura (https), então o Moxue não o abre. Você ainda pode abri-lo no seu navegador.</string>
+    <string name="web_link_refused">O Moxue não abre este tipo de link</string>
     <string name="web_no_downloads">Não é possível baixar arquivos aqui. Abra a página no seu navegador para baixá-los.</string>
-    <string name="web_no_permissions">Os sites não podem usar a câmera nem o microfone no Folio</string>
+    <string name="web_no_permissions">Os sites não podem usar a câmera nem o microfone no Moxue</string>
     <string name="web_no_app">Nenhum app deste dispositivo pode abri-lo</string>
     <string name="web_gone">A página parou de funcionar e foi aberta de novo</string>
     <string name="web_outside_title">Abrir em outro app?</string>
@@ -37,7 +37,7 @@
     <string name="web_text_added">Texto adicionado à nota</string>
     <string name="web_text_cut">Foi adicionado o que cabe na página. Selecione um trecho menor para o resto.</string>
     <string name="web_picture_title">Adicionar esta imagem à nota?</string>
-    <string name="web_picture_detail">O Folio a baixa e a coloca no meio da página.</string>
+    <string name="web_picture_detail">O Moxue a baixa e a coloca no meio da página.</string>
     <string name="web_picture_add">Adicionar imagem</string>
     <string name="web_picture_adding">Adicionando a imagem…</string>
     <string name="web_picture_failed">Não foi possível adicionar a imagem</string>
@@ -52,6 +52,6 @@
     <string name="web_loading">Carregando %1$s…</string>
     <string name="web_says">%1$s diz</string>
     <string name="web_says_stop">Parar as mensagens</string>
-    <string name="web_problem_certificate">Este site não consegue provar quem é: o certificado de segurança dele não é válido. Alguém pode estar se passando por ele, por isso o Folio não o abre.</string>
-    <string name="web_problem_stopped">A página parava de funcionar repetidamente ou não liberava a tela, por isso o Folio a fechou.</string>
+    <string name="web_problem_certificate">Este site não consegue provar quem é: o certificado de segurança dele não é válido. Alguém pode estar se passando por ele, por isso o Moxue não o abre.</string>
+    <string name="web_problem_stopped">A página parava de funcionar repetidamente ou não liberava a tela, por isso o Moxue a fechou.</string>
 </resources>

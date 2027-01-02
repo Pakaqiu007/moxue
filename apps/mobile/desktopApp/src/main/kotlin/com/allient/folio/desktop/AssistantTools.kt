@@ -36,7 +36,7 @@ internal enum class Permission { Read, Act, Suggest }
 
 /** What an assistant can ask for. None may change or delete what is in a note: at most it suggests an addition, which the person sees and accepts on the tablet. */
 internal enum class AssistantTool(val id: String, title: String, about: String, val needs: Permission, private val fields: List<Pair<String, JObject>> = emptyList(), private val required: List<String> = emptyList()) {
-    ListNotes("list_notes", "List notes", "Lists the notes in Folio, the last edited first, or finds those that hold every word of a query in their title, tags, typed text, page names or handwriting, and says on which pages. Handwriting is found as the tablet read it, which can be wrong or missing: “handwriting” in the answer says when it was not searched.", Permission.Read, listOf(
+    ListNotes("list_notes", "List notes", "Lists the notes in Moxue, the last edited first, or finds those that hold every word of a query in their title, tags, typed text, page names or handwriting, and says on which pages. Handwriting is found as the tablet read it, which can be wrong or missing: “handwriting” in the answer says when it was not searched.", Permission.Read, listOf(
         "query" to words("Words to find"), "folder_id" to words("Only this folder and the folders inside it"), "favorites" to yesNo("Only favorites"),
         "offset" to number("How many to skip", 0), "limit" to number("How many to return, 50 if not given", 1, 100))),
     ListFolders("list_folders", "List folders", "Lists the folders of notes, each with its path and how many notes it holds.", Permission.Read),
@@ -52,12 +52,12 @@ internal enum class AssistantTool(val id: String, title: String, about: String, 
     ReadBookMarks("read_book_marks", "Read what is marked in a book", "Returns the highlights, underlines, notes and bookmarks the person made in a book, with the marked words, their page or chapter and their date, in the order of the book, and which pages they wrote on by hand.", Permission.Read, listOf(
         "book_id" to words("The id of the book, from list_books"), "kind" to json("type" to "string", "enum" to jsonList(listOf("highlight", "underline", "note", "bookmark")), "description" to "Only marks of this kind"),
         "offset" to number("How many to skip", 0), "limit" to number("How many to return, 100 if not given", 1, 200)), listOf("book_id")),
-    OpenNow("get_open_note", "What is open", "Tells which note is open in Folio on this computer and, when a tablet is connected, which note and page are open there.", Permission.Read),
-    OpenNote("open_note", "Open a note", "Shows a note in the window of Folio on this computer.", Permission.Act, listOf(noteId), listOf("note_id")),
+    OpenNow("get_open_note", "What is open", "Tells which note is open in Moxue on this computer and, when a tablet is connected, which note and page are open there.", Permission.Read),
+    OpenNote("open_note", "Open a note", "Shows a note in the window of Moxue on this computer.", Permission.Act, listOf(noteId), listOf("note_id")),
     SavePdf("save_pdf", "Save as PDF", "Saves a note, or some of its pages, as a new PDF in the Downloads folder and returns its path. Never replaces a file.", Permission.Act, listOf(
         noteId, "pages" to json("type" to "array", "items" to json("type" to "integer", "minimum" to 1), "description" to "The pages, from 1. All of them if not given.")), listOf("note_id")),
-    AddToTablet("add_to_tablet", "Add a file to the tablet", "Adds a file of this computer to Folio on the connected tablet and waits until it is there. Only for a file the person asked to add.", Permission.Act, listOf(
-        "path" to words("The full path of a PDF, EPUB, Word, PowerPoint or .folio file"),
+    AddToTablet("add_to_tablet", "Add a file to the tablet", "Adds a file of this computer to Moxue on the connected tablet and waits until it is there. Only for a file the person asked to add.", Permission.Act, listOf(
+        "path" to words("The full path of a PDF, EPUB, Word, PowerPoint or Moxue backup"),
         "as" to json("type" to "string", "enum" to jsonList(listOf("book", "notebook")), "description" to "book: to read (PDF, EPUB). notebook: its pages become pages to write on. If not given, a book when it can be one."),
         "editable_text" to yesNo("Word and PowerPoint: their text to edit instead of their exact look"), "folder_id" to words("The folder to put it in")), listOf("path")),
     SuggestAddition("suggest_addition", "Suggest an addition to a note", "Asks the person, on their connected tablet, whether to add a text to a page of a note, and waits up to two minutes for their answer. They see all of the text first, and nothing is added unless they accept. It goes into free space on the page; what is there stays as it is. Only for an addition the person wants; if they decline, do not ask again.", Permission.Suggest, listOf(
@@ -85,14 +85,14 @@ internal class AssistantTools(private val state: DesktopState, private val windo
         AssistantTool.ReadBookMarks -> readBookMarks(with)
         AssistantTool.ViewPage -> viewPage(with)
         AssistantTool.OpenNow -> openNow()
-        AssistantTool.OpenNote -> { val note = note(with); withContext(window) { state.show(note) }; toolText("“${note.title}” is open in Folio.") }
+        AssistantTool.OpenNote -> { val note = note(with); withContext(window) { state.show(note) }; toolText("“${note.title}” is open in Moxue.") }
         AssistantTool.SavePdf -> savePdf(with)
         AssistantTool.AddToTablet -> addToTablet(with)
         AssistantTool.SuggestAddition -> suggestAddition(with)
     }
 
     private fun answer(vararg fields: Pair<String, Any?>) = toolText(json(*fields).toString())
-    private fun library() = state.library ?: throw ToolProblem("No notes are open in Folio. Ask the person to open a Folio file or to get the notes from their tablet.")
+    private fun library() = state.library ?: throw ToolProblem("No notes are open in Moxue. Ask the person to open a Moxue file or to get the notes from their tablet.")
     private fun OpenLibrary.pathOf(folder: NoteFolder) = path(folder.id).joinToString(" / ") { it.name }
     private fun note(with: JObject): Notebook = (library().note(with.optString("note_id")) ?: throw ToolProblem("There is no note with this id. Find it with list_notes.")).also { onRead(it.title) }
     private fun folder(library: OpenLibrary, with: JObject): NoteFolder? {
@@ -108,7 +108,7 @@ internal class AssistantTools(private val state: DesktopState, private val windo
         val found = library.notebooks.filter { (inside == null || it.folderId in inside) && (!with.optBoolean("favorites") || it.favorite) && (query.isBlank() || library.matches(it, query)) }
         val from = with.optInt("offset").coerceAtLeast(0); val limit = with.optInt("limit", 50).coerceIn(1, 100)
         onRead(library.name)
-        val unread = "Not searched: the tablet has sent no text for it. To search it, the person turns on Preferences → Search handwriting in Folio on the tablet, stays in its library while the notes are read, and connects the tablet to this computer. Until then, look at pages with view_page.".takeIf { query.isNotBlank() && !library.readsHandwriting }
+        val unread = "Not searched: the tablet has sent no text for it. To search it, the person turns on Preferences → Search handwriting in Moxue on the tablet, stays in its library while the notes are read, and connects the tablet to this computer. Until then, look at pages with view_page.".takeIf { query.isNotBlank() && !library.readsHandwriting }
         return answer("library" to library.name, "handwriting" to unread, "total" to found.size, "offset" to from, "notes" to jsonList(found.drop(from).take(limit).map { note ->
             json("id" to note.id, "title" to note.title, "kind" to if (note.infiniteCanvas) "infinite canvas" else "notebook", "pages" to note.pages.size, "edited" to day(note.updatedAt), "created" to day(note.createdAt),
                 "folder" to library.folders.firstOrNull { it.id == note.folderId }?.let { library.pathOf(it) }, "favorite" to true.takeIf { note.favorite }, "tags" to jsonList(note.tags).takeIf { note.tags.isNotEmpty() },
@@ -169,7 +169,7 @@ internal class AssistantTools(private val state: DesktopState, private val windo
 
     private fun books(): List<BookMarks> {
         val from = library().mirrored ?: throw ToolProblem("Books are known only when the notes come from a tablet, not from a file.")
-        return from.books ?: throw ToolProblem("The tablet has not said which books it has. It needs a newer version of Folio and to be connected to this computer.")
+        return from.books ?: throw ToolProblem("The tablet has not said which books it has. It needs a newer version of Moxue and to be connected to this computer.")
     }
 
     private fun listBooks(with: JObject): JObject {
@@ -202,8 +202,8 @@ internal class AssistantTools(private val state: DesktopState, private val windo
 
     private suspend fun suggestAddition(with: JObject): JObject {
         val note = note(with)
-        if (state.connection == null) throw ToolProblem("No tablet is connected. Ask the person to choose “Get notes from tablet” in Folio.")
-        if (library().mirrored?.head?.suggestions != true) throw ToolProblem("The Folio on the tablet is too old for this. Ask the person to update it.")
+        if (state.connection == null) throw ToolProblem("No tablet is connected. Ask the person to choose “Get notes from tablet” in Moxue.")
+        if (library().mirrored?.head?.suggestions != true) throw ToolProblem("The Moxue on the tablet is too old for this. Ask the person to update it.")
         val number = page(note, with, "page", 0); val sticky = with.optString("as") == "sticky_note"
         when (Suggestion.problem(sticky, with.optString("text"))) {
             null -> Unit
@@ -221,7 +221,7 @@ internal class AssistantTools(private val state: DesktopState, private val windo
             SuggestionEnd.Added -> toolText("The person accepted it. It is on page $number of “${note.title}” now.")
             SuggestionEnd.Declined -> toolText("The person declined. Nothing was added. Do not suggest it again.")
             SuggestionEnd.Unanswered, SuggestionEnd.Asked -> toolText("The person did not answer on the tablet, or it disconnected. Read the page to see whether it was added before you suggest it again.")
-            SuggestionEnd.NotNow -> throw ToolProblem("The person can't be asked now: another suggestion waits for an answer, or they are in a book or a board on the tablet, or Folio is not in front there. Nothing was added.")
+            SuggestionEnd.NotNow -> throw ToolProblem("The person can't be asked now: another suggestion waits for an answer, or they are in a book or a board on the tablet, or Moxue is not in front there. Nothing was added.")
             SuggestionEnd.NoMore -> throw ToolProblem("The person did not accept the last suggestions, so the tablet takes no more until it is connected again. Nothing was added.")
             SuggestionEnd.Gone -> throw ToolProblem("This note or page is not on the tablet any more. Nothing was added.")
             SuggestionEnd.NoRoom -> throw ToolProblem("The page has no room for this text, or its layers are locked or hidden. Nothing was added. A shorter text may fit.")
@@ -240,7 +240,7 @@ internal class AssistantTools(private val state: DesktopState, private val windo
         val note = note(with)
         val only = with.optArray("pages")?.let { asked -> List(asked.length) { asked.optInt(it) - 1 }.distinct().sorted() }
         if (only != null && (only.isEmpty() || only.any { it !in note.pages.indices })) throw ToolProblem("pages must be numbers from 1 to ${note.pages.size}.")
-        val name = (if (only == null) note.title else "${note.title} (${pageRanges(only)})").toSafeFileName("Folio")
+        val name = (if (only == null) note.title else "${note.title} (${pageRanges(only)})").toSafeFileName("Moxue")
         return withContext(Dispatchers.IO) {
             downloads.mkdirs()
             // Taking the name first keeps two PDFs made at once apart.
@@ -252,7 +252,7 @@ internal class AssistantTools(private val state: DesktopState, private val windo
 
     private suspend fun addToTablet(with: JObject): JObject {
         val library = library()
-        if (state.connection == null) throw ToolProblem("No tablet is connected. Ask the person to choose “Get notes from tablet” in Folio.")
+        if (state.connection == null) throw ToolProblem("No tablet is connected. Ask the person to choose “Get notes from tablet” in Moxue.")
         val file = File(with.optString("path"))
         if (!file.isAbsolute || !withContext(Dispatchers.IO) { file.isFile }) throw ToolProblem("There is no file at this path. Give its full path.")
         val way = UploadWay(if (with.optString("as") == "notebook") AddAs.Notebook else AddAs.Book, with.optBoolean("editable_text"))
@@ -260,7 +260,7 @@ internal class AssistantTools(private val state: DesktopState, private val windo
         return when (withContext(window) { state.add(file, way, folder) }) {
             Uploaded.Added -> toolText("“${file.name}” is on the tablet.")
             Uploaded.WholeLibrary -> throw ToolProblem("This is a backup of a whole library. The person has to restore it on the tablet with + → Import notebook or backup.")
-            Uploaded.NotTaken -> throw ToolProblem("Folio does not open this kind of file. It takes PDF, EPUB, Word, PowerPoint and .folio files.")
+            Uploaded.NotTaken -> throw ToolProblem("Moxue does not open this kind of file. It takes PDF, EPUB, Word, PowerPoint and Moxue backups.")
             Uploaded.Refused -> throw ToolProblem("The file could not be added. It may be damaged, protected or over 1 GB, or the tablet disconnected.")
         }
     }

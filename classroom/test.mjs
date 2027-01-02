@@ -212,6 +212,34 @@ try{
  assert.equal(await page.evaluate(()=>dropSpacePacket.id),'s')
  await show();await click('打开写')
  assert.equal(await page.evaluate(()=>openNotePacket.id),'book')
+ // File source rows expose 打开手写 right before 移除, forwarding bound or legacy metadata
+ await page.evaluate(()=>receive({
+  type:'sources',openSources:true,
+  docs:[
+   {id:'f-bound',name:'线代-2024.pdf',kind:'file',refId:'nb-bound',pages:6},
+   {id:'f-legacy',name:'习概提纲.pdf',kind:'file',refId:'',pages:15},
+   {id:'n',name:'笔记本',kind:'note',refId:'book',pages:2}
+  ],
+  spaces:[]
+ }))
+ const firstBtns=await page.locator('#pane-sources .doc-row').first().locator('button').allTextContents()
+ assert.deepEqual(firstBtns,['打开手写','移除'])
+ await page.locator('#pane-sources .doc-row').nth(0).getByRole('button',{name:'打开手写',exact:true}).click()
+ assert.deepEqual(await page.evaluate(()=>openNotePacket),{type:'openNote',id:'nb-bound',docId:'f-bound',name:'线代-2024.pdf'})
+ await page.locator('#pane-sources .doc-row').nth(1).getByRole('button',{name:'打开手写',exact:true}).click()
+ assert.deepEqual(await page.evaluate(()=>openNotePacket),{type:'openNote',id:'',docId:'f-legacy',name:'习概提纲.pdf'})
+ // Deduplication remap preserves user selection when duplicate copies merge into keeper
+ await page.evaluate(()=>receive({
+  type:'sources',openSources:true,selectedIds:['dup-2'],
+  docs:[{id:'dup-2',name:'习概提纲.pdf',kind:'file',refId:'',pages:15}],spaces:[]
+ }))
+ await page.evaluate(()=>receive({
+  type:'sources',openSources:true,remapped:{'dup-2':'keep-1'},
+  docs:[{id:'keep-1',name:'习概提纲.pdf',kind:'file',refId:'nb-xigai',pages:15}],spaces:[]
+ }))
+ assert.deepEqual(await page.evaluate(()=>savePacket.sessions[0].sources),['keep-1'])
+ assert.equal(await page.locator('#pane-sources .doc-row input[type=checkbox]:checked').count(),1)
+ await show();await click('物理 · 2')
  await show();await click('同步')
  assert.equal(await page.evaluate(()=>syncNotePacket.id),'book')
  await page.evaluate(()=>receive({type:'importProgress',text:'本机识别笔记第 1 / 2 页'}))

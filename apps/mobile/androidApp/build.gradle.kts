@@ -6,18 +6,6 @@ plugins {
     alias(libs.plugins.composeCompiler)
 }
 
-// Firebase (Google Analytics, Crashlytics). google-services.json comes from the Firebase console and
-// is git-ignored; the plugins apply only when it is present, so builds without it still work and
-// Firebase stays inactive. Crashlytics uploads the R8 mapping file with release builds.
-val googleServices = file("google-services.json")
-if (googleServices.exists()) {
-    apply(plugin = "com.google.gms.google-services")
-    apply(plugin = "com.google.firebase.crashlytics")
-    // Dev builds (com.allient.folio.dev) never ship: no Firebase config is generated for them, so
-    // Analytics and Crashlytics stay off and testing never reaches the real statistics.
-    tasks.matching { it.name == "processDebugGoogleServices" }.configureEach { enabled = false }
-}
-
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_11
@@ -56,13 +44,6 @@ dependencies {
     implementation("androidx.ink:ink-rendering:1.1.0-alpha14")
     implementation("com.github.luben:zstd-jni:1.6.0-2@aar")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
-    // Google Play in-app updates (talks to the Play Store app over IPC; no network permission).
-    implementation("com.google.android.play:app-update-ktx:2.1.0")
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.analytics)
-    implementation(libs.firebase.crashlytics)
-    // Native crashes (the render thread, Pdfium, Ink) reach Crashlytics with the screen and window keys.
-    implementation(libs.firebase.crashlytics.ndk)
     // Already on the classpath through WorkManager/Compose; declared because backups observe app background.
     implementation("androidx.lifecycle:lifecycle-process:2.12.0-rc01")
 
@@ -106,8 +87,8 @@ android {
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         // fastlane passes -PversionCode (next code on Play) and -PversionName.
-        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 92
-        versionName = (findProperty("versionName") as String?) ?: "1.0.92"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 101
+        versionName = (findProperty("versionName") as String?) ?: "1.0.101"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     packaging {

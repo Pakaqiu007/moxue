@@ -11,14 +11,14 @@
     <string name="sync_never">अभी तक सिंक नहीं हुआ</string>
     <string name="sync_now">अभी सिंक करें</string>
     <string name="sync_switch">नोट्स को फ़ोल्डर से सिंक करें</string>
-    <string name="sync_switch_detail">हर नोट फ़ोल्डर में एक .folio फ़ाइल है। आपके दूसरे डिवाइस के नोट्स यहाँ जुड़ जाते हैं।</string>
+    <string name="sync_switch_detail">हर नोट फ़ोल्डर में एक Moxue फ़ाइल है। आपके दूसरे डिवाइस के नोट्स यहाँ जुड़ जाते हैं।</string>
     <string name="sync_folder">फ़ोल्डर</string>
     <string name="sync_change_folder">फ़ोल्डर बदलें</string>
     <string name="sync_problems">सिंक नहीं हुआ</string>
     <string name="sync_how_title">Syncthing के साथ कैसे इस्तेमाल करें</string>
     <string name="sync_how_1">हर डिवाइस पर Syncthing या ऐसा कोई प्रोग्राम इंस्टॉल करें जो फ़ोल्डर को डिवाइस के बीच कॉपी करता हो, और उसमें एक फ़ोल्डर शेयर करें।</string>
     <string name="sync_how_2">हर डिवाइस पर यहाँ वही फ़ोल्डर चुनें।</string>
-    <string name="sync_how_3">लिखना रोकने के कुछ सेकंड बाद Folio फ़ोल्डर में सहेजता है, और ऐप खोलने, उस पर लौटने या “अभी सिंक करें” दबाने पर नए संस्करण ढूँढता है।</string>
+    <string name="sync_how_3">लिखना रोकने के कुछ सेकंड बाद Moxue फ़ोल्डर में सहेजता है, और ऐप खोलने, उस पर लौटने या “अभी सिंक करें” दबाने पर नए संस्करण ढूँढता है।</string>
     <string name="sync_rules_title">जानने योग्य बातें</string>
     <string name="sync_rule_both">दो डिवाइस पर बदला गया नोट दो नोट बन जाता है। कुछ भी नहीं खोता।</string>
     <string name="sync_rule_delete">मिटाना दूसरे डिवाइस पर नहीं जाता: यहाँ मिटाया गया नोट आपके दूसरे डिवाइस पर रहता है और उसकी फ़ाइल फ़ोल्डर में रहती है।</string>

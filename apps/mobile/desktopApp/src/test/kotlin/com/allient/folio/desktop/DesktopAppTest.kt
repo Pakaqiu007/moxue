@@ -221,7 +221,7 @@ class DesktopAppTest {
     } }
 
     @Test fun aNewVersionShowsALabelAndInstallsFromTheDialog() {
-        val list = readJson("""{"all":[{"tag_name":"v1.0.59","assets":[{"name":"Folio-Desktop-1.0.59-mac-apple-silicon.dmg","size":3,"digest":"sha256:039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"}]}]}""").getArray("all")
+        val list = readJson("""{"all":[{"tag_name":"v1.0.59","assets":[{"name":"Moxue-Desktop-1.0.59-mac-apple-silicon.dmg","size":3,"digest":"sha256:039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"}]}]}""").getArray("all")
         var installed = 0
         val source = object : UpdateSource { override fun releases(page: Int) = list; override fun download(update: Update, to: File, onBytes: (Long) -> Unit) = to.writeBytes(byteArrayOf(1, 2, 3)) }
         val installer = object : Installer { override fun prepare(file: File, update: Update, byHand: Boolean) = Prepared.Ready; override fun install() { installed++ }; override fun byHand(file: File) = Unit }
@@ -334,7 +334,7 @@ class DesktopAppTest {
                 assertFalse(state.assistants.suggesting); onNodeWithTag("assistant-suggest").performClick(); waitForIdle(); assertTrue(state.assistants.suggesting && state.assistants.acting)
                 assertTrue(state.assistants.reading && state.assistants.acting && !state.assistants.failed)
                 shot("assistant-$language")
-                for ((way, start) in listOf("any" to "Set up the MCP server of Folio", "claude-code" to "claude mcp add", "codex" to "codex mcp add", "claude-desktop" to "{", "other" to "{")) {
+                for ((way, start) in listOf("any" to "Set up the MCP server of Moxue", "claude-code" to "claude mcp add", "codex" to "codex mcp add", "claude-desktop" to "{", "other" to "{")) {
                     onNodeWithTag("assistant-$way").performScrollTo().performClick(); onNodeWithTag("assistant-copy").performScrollTo().performClick(); waitForIdle()
                     assertTrue(copied.last().startsWith(start) && "--mcp" in copied.last(), way)
                 }

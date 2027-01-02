@@ -52,7 +52,6 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(AppLocales.wrap(newBase))
     private val penFilter = PenPressureFilter()
-    private lateinit var updates: PlayUpdates
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean = penFilter.dispatch(event) { super.dispatchTouchEvent(it) }
 
@@ -80,10 +79,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() { (PenAwayKeys.handler as? PenShortcut)?.cancel(); releasePenKeys(); super.onPause() }
 
+    override fun onDestroy() {
+        if (isFinishing) ScreenProjectionService.stopSession(this)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PenSettings.init(this)
         AppAnalytics.init(this)
+        HighRefreshRate.attach(this)
         enableEdgeToEdge()
         hideSystemBars()
         val repository = ViewModelProvider(this)[NotebookViewModel::class.java]
@@ -91,14 +96,14 @@ class MainActivity : ComponentActivity() {
         val reader = ViewModelProvider(this)[ReaderViewModel::class.java]
         val folderSync = ViewModelProvider(this)[FolderSyncModel::class.java]
         LocalBackupScheduler.observeProcess(this)
-        updates = PlayUpdates(this)
-        if (savedInstanceState == null) updates.check()
+        val updates = ViewModelProvider(this)[AppUpdates::class.java]
+        if (savedInstanceState == null && intent.action == android.content.Intent.ACTION_MAIN) updates.check(manual = false)
         setContent {
-            androidx.compose.runtime.CompositionLocalProvider(LocalPenThreshold provides PenSettings.thresholdState.floatValue, LocalInAppBrowser provides { url -> openInAppBrowser(url) }) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalPenThreshold provides PenSettings.thresholdState.floatValue, LocalInAppBrowser provides { url -> openInAppBrowser(url) },
+                LocalCheckUpdates provides { updates.check() }) {
                 Box(Modifier.fillMaxSize()) {
-                    FolioApp(repository, backup, reader, folderSync) {
-                        UpdateReadyBar(updates)
-                        UsageStatsPrompt()
+                    FolioApp(repository, backup, reader, folderSync) { inLibrary ->
+                        UpdateDialog(updates, inLibrary)
                     }
                 }
             }
@@ -147,19 +152,17 @@ class MainActivity : ComponentActivity() {
         openViewIntent(intent)
     }
 
-    override fun onResume() {
-        super.onResume()
-        updates.resume()
-    }
-
-    override fun onDestroy() {
-        updates.dispose()
-        super.onDestroy()
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        HighRefreshRate.applyTo(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            hideSystemBars()
+            HighRefreshRate.applyTo(this)
+        }
     }
 
     private fun hideSystemBars() {
@@ -173,7 +176,7 @@ class MainActivity : ComponentActivity() {
 /** [above] is drawn over the app, inside its theme: nothing is composed outside [FolioTheme], or it would have Material's own light colours. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel, reader: ReaderViewModel, folderSync: FolderSyncModel, above: @Composable () -> Unit) {
+private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel, reader: ReaderViewModel, folderSync: FolderSyncModel, above: @Composable (Boolean) -> Unit) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val files = remember(context) { NotebookFiles(context.applicationContext) }
@@ -240,6 +243,19 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
     // The zoom infinite canvases open at, shared with the editor's Zoom panel (`editor` preferences, issue #14).
     val editorPreferences = remember(context) { context.getSharedPreferences("editor", android.content.Context.MODE_PRIVATE) }
     var canvasOpeningZoom by remember { mutableFloatStateOf(editorPreferences.getFloat("canvas-opening-zoom", 1f)) }
+    var photoUris by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { result ->
+        photoUris = ArrayList(result)
+        if (result.isEmpty()) pendingNotebookFolderId = null
+    }
+    if (photoUris.isNotEmpty()) ImageOrderDialog(photoUris, {
+        photoUris = arrayListOf()
+        pendingNotebookFolderId = null
+    }) { ordered ->
+        repository.importPhotos(ordered, pendingNotebookFolderId)
+        photoUris = arrayListOf()
+        pendingNotebookFolderId = null
+    }
     val importPdfNotebook = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) repository.importDocument(uri, pendingNotebookFolderId)
         pendingNotebookFolderId = null
@@ -280,7 +296,7 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
                 pendingLibraryBackup = archive.absolutePath
                 val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
                 backupPickerOpenedAt = System.currentTimeMillis()
-                saveLibraryBackup.launch("Folio-Full-Library-$stamp.${FolioFormat.EXTENSION}")
+                saveLibraryBackup.launch("Moxue-Full-Library-$stamp.${FolioFormat.EXTENSION}")
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) { backupExportMessage = error.userMessage(resources, R.string.main_backup_create_failed) }
         }
@@ -355,7 +371,7 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
     var classroomCardId by rememberSaveable { mutableStateOf("") }
     var pendingPractice by remember { mutableStateOf<PendingPracticeInsert?>(null) }
     FolioTheme(homePreferences) {
-        Surface(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).semantics { testTagsAsResourceId = true }, color = FolioColors.Background) {
+        Surface(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.statusBars)).semantics { testTagsAsResourceId = true }, color = FolioColors.Background) {
             when {
                 repository.loading -> Unit
                 repository.loadError != null -> Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -481,6 +497,7 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
                         onDeleteBoard = { id -> boardScope.launch { withContext(kotlinx.coroutines.Dispatchers.IO) { boardStore.delete(id) }; refreshBoards() } },
                         canvasOpeningZoom = canvasOpeningZoom,
                         onCanvasOpeningZoom = { canvasOpeningZoom = it; editorPreferences.edit().putFloat("canvas-opening-zoom", it).apply() },
+                        onImportPhotos = { folder -> pendingNotebookFolderId = folder; pickPhotos.launch(arrayOf("image/*")) },
                         onImportPdfNotebook = { folderId -> pendingNotebookFolderId = folderId; importPdfNotebook.launch(arrayOf("application/pdf", "application/epub+zip") + NOTEBOOK_ONLY_IMPORTS.values) },
                         onImportBook = { folderId ->
                             pendingReaderFolderId = folderId
@@ -521,15 +538,10 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
                             reader.deleteForever(reader.documents.filter { it.deletedAt > 0 }.map { it.id })
                             reader.purgeTrash(System.currentTimeMillis(), 0, folderIds)
                         },
-                        // The usage-statistics choice lives in AppAnalytics (the first-run prompt can change it).
-                        preferences = homePreferences.copy(shareUsageStats = AppAnalytics.collecting),
-                        professionPromptReady = !AppAnalytics.choicePending,
+                        preferences = homePreferences.copy(shareUsageStats = false),
+                        professionPromptReady = true,
                         onPreferencesChange = {
-                            if (it.shareUsageStats != AppAnalytics.collecting) AppAnalytics.setEnabled(it.shareUsageStats)
-                            // Which field people pick (a fixed id such as "medical"; "general" is Skip, closing the dialog or Something else).
-                            if (it.profession != homePreferences.profession && it.profession != Professions.UNSET)
-                                AppAnalytics.event("profession_selected", "field" to it.profession, "source" to if (homePreferences.profession == Professions.UNSET) "first_run" else "preferences")
-                            homePreferences = it; homeStore.write(it)
+                            homePreferences = it.copy(shareUsageStats = false); homeStore.write(homePreferences)
                             // Applying a language restarts the activity in it (the choice itself is stored by AppLocales).
                             if (it.language != AppLocales.choice(context)) (context as? android.app.Activity)?.let { activity -> AppLocales.choose(activity, it.language) }
                         },
@@ -727,7 +739,7 @@ private fun FolioApp(repository: NotebookViewModel, backup: LocalBackupViewModel
                     confirmButton = { TextButton(onClick = { backupExportMessage = null }) { Text(stringResource(R.string.main_ok)) } })
             }
         }
-        above()
+        above(current == null && !repository.loading && !showSettings && !showFolderSync)
     }
 }
 

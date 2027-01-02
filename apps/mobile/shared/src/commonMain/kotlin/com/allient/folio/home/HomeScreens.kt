@@ -38,10 +38,8 @@ import androidx.compose.foundation.selection.toggleable
 import com.composables.icons.lucide.Bug
 import com.composables.icons.lucide.ExternalLink
 import com.composables.icons.lucide.Github
-import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Scale
-import com.composables.icons.lucide.Shield
 import com.composables.icons.lucide.Sparkles
 
 @Composable
@@ -215,7 +213,7 @@ private fun AccentSwatches(selected: String, onSelect: (String) -> Unit) {
 }
 
 @Composable
-internal fun PreferencesScreen(value: HomePreferences, onChange: (HomePreferences) -> Unit, onBack: () -> Unit, onOpenBackup: () -> Unit, onOpenPen: (() -> Unit)? = null, onOpenComputer: (() -> Unit)? = null, onOpenBrowser: (() -> Unit)? = null, onOpenFolderSync: (() -> Unit)? = null) {
+internal fun PreferencesScreen(value: HomePreferences, onChange: (HomePreferences) -> Unit, onBack: () -> Unit, onOpenBackup: () -> Unit, onOpenPen: (() -> Unit)? = null, onOpenComputer: (() -> Unit)? = null, onOpenBrowser: (() -> Unit)? = null, onOpenFolderSync: (() -> Unit)? = null, appVersion: String = "") {
     val style = LocalHomeStyle.current
     var confirmReset by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(HomeBackground).testTag("preferences-screen")) {
@@ -298,11 +296,8 @@ internal fun PreferencesScreen(value: HomePreferences, onChange: (HomePreference
                             Modifier.clickable(onClick = onOpenComputer).testTag("pref-computer")) { HomeSymbol(Symbol.ChevronRight, Modifier.size(16.dp)) }
                     }
                 }
-                PreferenceGroup(stringResource(Res.string.prefs_privacy_title)) {
-                    PreferenceRow(stringResource(Res.string.prefs_usage_title), stringResource(Res.string.prefs_usage_detail),
-                        Modifier.toggleable(value.shareUsageStats, role = Role.Switch) { onChange(value.copy(shareUsageStats = it)) }.testTag("pref-usage-stats")) {
-                        PreferenceSwitch(value.shareUsageStats) { onChange(value.copy(shareUsageStats = it)) }
-                    }
+                if (com.allient.folio.LocalCheckUpdates.current != null) {
+                    PreferenceGroup(stringResource(Res.string.about_title)) { UpdateRow(appVersion) }
                 }
                 TextButton(onClick = { confirmReset = true }, modifier = Modifier.padding(top = 24.dp).heightIn(min = 48.dp).testTag("pref-reset"),
                     shape = RoundedCornerShape(style.item)) { Text(stringResource(Res.string.prefs_reset), color = HomeDanger) }
@@ -315,6 +310,15 @@ internal fun PreferencesScreen(value: HomePreferences, onChange: (HomePreference
         dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(stringResource(Res.string.home_cancel)) } })
 }
 
+@Composable
+private fun UpdateRow(version: String) {
+    val check = com.allient.folio.LocalCheckUpdates.current ?: return
+    PreferenceRow(stringResource(Res.string.check_updates), stringResource(Res.string.about_version, version),
+        Modifier.clickable(role = Role.Button, onClick = check).testTag("check-updates")) {
+        HomeSymbol(Symbol.ChevronRight, Modifier.size(16.dp))
+    }
+}
+
 private data class AboutLink(val tag: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val title: String, val subtitle: String, val url: String)
 
 @Composable
@@ -322,13 +326,10 @@ internal fun AboutScreen(version: String, onBack: () -> Unit) {
     val style = LocalHomeStyle.current
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val inAppBrowser = com.allient.folio.LocalInAppBrowser.current
-    fun openAllient() { inAppBrowser?.invoke(com.allient.folio.FolioLinks.ALLIENT) ?: uriHandler.openUri(com.allient.folio.FolioLinks.ALLIENT) }
     val links = listOf(
-        AboutLink("website", Lucide.Globe, stringResource(Res.string.about_link_docs), "folio.allient.io", com.allient.folio.FolioLinks.SITE),
-        AboutLink("github", Lucide.Github, stringResource(Res.string.about_link_star), "github.com/allient/folio", com.allient.folio.FolioLinks.GITHUB),
+        AboutLink("github", Lucide.Github, stringResource(Res.string.about_link_star), "github.com/Pakaqiu007/moxue", com.allient.folio.FolioLinks.GITHUB),
         AboutLink("issues", Lucide.Bug, stringResource(Res.string.about_link_issues), stringResource(Res.string.about_link_issues_detail), com.allient.folio.FolioLinks.ISSUES),
-        AboutLink("privacy", Lucide.Shield, stringResource(Res.string.about_link_privacy), "folio.allient.io/privacy", com.allient.folio.FolioLinks.PRIVACY),
-        AboutLink("license", Lucide.Scale, stringResource(Res.string.about_link_license), "Apache License 2.0", com.allient.folio.FolioLinks.LICENSE),
+        AboutLink("license", Lucide.Scale, stringResource(Res.string.about_link_license), "GPLv3 · Apache 2.0", com.allient.folio.FolioLinks.LICENSE),
     )
     val libraries = listOf("Jetpack Ink" to stringResource(Res.string.about_lib_ink), "PDFium" to stringResource(Res.string.about_lib_pdfium), "PdfBox-Android" to stringResource(Res.string.about_lib_pdfbox),
         "Readium" to stringResource(Res.string.about_lib_readium), "ML Kit Text Recognition" to stringResource(Res.string.about_lib_mlkit), "ML Kit Digital Ink and Language ID" to stringResource(Res.string.about_lib_mlkit_ink), "Zstandard (zstd-jni)" to stringResource(Res.string.about_lib_zstd),
@@ -343,22 +344,6 @@ internal fun AboutScreen(version: String, onBack: () -> Unit) {
         ScreenHeader(stringResource(Res.string.about_title), onBack)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 680.dp).fillMaxWidth()) {
-                // Small "Made at Allient" badge, like the one in the README; opens allient.io inside the app.
-                val openAllientLabel = stringResource(Res.string.about_open_allient)
-                val madeAtAllient = stringResource(Res.string.about_made_at_allient)
-                @Composable fun MadeAtAllient(modifier: Modifier) {
-                    Row(modifier.clip(RoundedCornerShape(4.dp)).height(IntrinsicSize.Min)
-                        .clickable(role = Role.Button, onClickLabel = openAllientLabel) { openAllient() }
-                        .semantics(mergeDescendants = true) { contentDescription = madeAtAllient }.testTag("about-maintainer"),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(Res.string.about_made_at), Modifier.fillMaxHeight().background(com.allient.folio.FolioBrand.BadgeLabel).padding(horizontal = 8.dp, vertical = 4.dp),
-                            fontSize = 12.sp, color = com.allient.folio.FolioBrand.BadgeText)
-                        Box(Modifier.fillMaxHeight().background(com.allient.folio.FolioBrand.BadgeLogo).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                            com.allient.folio.AllientLogo(Modifier.height(13.dp))
-                        }
-                    }
-                }
-                // On a phone the badge beside the title left the title and tagline a few letters wide (issue #16): it goes on its own line under the version there.
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val compact = maxWidth < 460.dp
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 14.dp else 18.dp)) {
@@ -368,9 +353,9 @@ internal fun AboutScreen(version: String, onBack: () -> Unit) {
                             Text(stringResource(Res.string.about_tagline), Modifier.padding(top = 2.dp), fontSize = 15.sp, color = com.allient.folio.FolioColors.Sage)
                             Text(stringResource(Res.string.about_version, version), Modifier.padding(top = 10.dp).clip(RoundedCornerShape(style.pill)).background(style.soft).padding(horizontal = 12.dp, vertical = 4.dp).testTag("about-version"),
                                 fontSize = 13.sp, color = HomeInk, maxLines = 1)
-                            if (compact) MadeAtAllient(Modifier.padding(top = 10.dp))
+
                         }
-                        if (!compact) MadeAtAllient(Modifier.align(Alignment.Top).padding(top = 6.dp))
+
                     }
                 }
                 Column(Modifier.padding(top = 24.dp).fillMaxWidth().clip(RoundedCornerShape(style.card)).background(style.soft.copy(alpha = .5f)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -383,6 +368,7 @@ internal fun AboutScreen(version: String, onBack: () -> Unit) {
                 var whatsNew by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
                 if (whatsNew) WhatsNewDialog(version) { whatsNew = false }
                 Section(stringResource(Res.string.whats_new_title)) {
+                    UpdateRow(version)
                     val title = stringResource(Res.string.about_whats_new)
                     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button) { whatsNew = true }.padding(horizontal = 16.dp, vertical = 8.dp).testTag("about-whats-new"),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -394,7 +380,7 @@ internal fun AboutScreen(version: String, onBack: () -> Unit) {
                 Section(stringResource(Res.string.about_links)) {
                     links.forEachIndexed { index, link ->
                         val openLabel = stringResource(Res.string.home_open_item, link.title)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClickLabel = openLabel) { uriHandler.openUri(link.url) }
+                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClickLabel = openLabel) { try { inAppBrowser?.invoke(link.url) ?: uriHandler.openUri(link.url) } catch (_: Exception) { } }
                             .padding(horizontal = 16.dp, vertical = 8.dp).testTag("about-link-${link.tag}").semantics { contentDescription = "${link.title}, ${link.subtitle}" },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             Box(Modifier.size(38.dp).clip(RoundedCornerShape(style.item)).background(style.soft), contentAlignment = Alignment.Center) {
@@ -418,10 +404,7 @@ internal fun AboutScreen(version: String, onBack: () -> Unit) {
                         if (index < libraries.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = HomeHairline)
                     }
                 }
-                Text(stringResource(Res.string.about_footer), Modifier.padding(top = 24.dp, bottom = 8.dp).clickable(role = Role.Button, onClickLabel = stringResource(Res.string.about_open_allient)) { openAllient() }.testTag("about-allient").fillMaxWidth(),
-                    fontSize = 13.sp, color = HomeMuted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
     }
 }
-

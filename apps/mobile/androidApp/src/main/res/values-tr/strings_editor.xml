@@ -220,7 +220,7 @@
     <string name="editor_add_link">Bağlantı ekle</string>
     <string name="editor_save_pdf">PDF kaydet</string>
     <string name="editor_save_png">PNG kaydet</string>
-    <string name="editor_save_backup">Folio yedeğini kaydet (.folio)</string>
+    <string name="editor_save_backup">Moxue yedeğini kaydet</string>
     <string name="editor_save_backup_detail">Yerel medyayı da içeren düzenlenebilir defter</string>
     <string name="editor_share_pdf">PDF paylaş</string>
     <string name="editor_choose_pdf_pages">PDF için sayfa seç…</string>
@@ -436,7 +436,7 @@
     <string name="editor_font_open_site">Google Fonts\'u aç</string>
     <string name="editor_font_step2">İndirin</string>
     <string name="editor_font_step2_detail">Yazı tipini açın, “Get font”, ardından “Download all” düğmesine dokunun. Dosya, İndirilenler klasörünüze kaydedilir. Açmanız veya ZIP\'ten çıkarmanız gerekmez.</string>
-    <string name="editor_font_step3">Folio\'ya ekleyin</string>
+    <string name="editor_font_step3">Moxue\'ya ekleyin</string>
     <string name="editor_font_step3_detail">Buraya dönün, düğmeye dokunun ve indirdiğiniz dosyayı seçin: ZIP, TTF veya OTF.</string>
     <string name="editor_font_choose_file">Dosyayı seç</string>
     <string name="editor_font_zip_empty">Bu ZIP\'in içinde TTF veya OTF yazı tipi yok.</string>
@@ -444,7 +444,7 @@
     <string name="editor_font_remove">%1$s yazı tipini kaldır</string>
     <string name="editor_font_not_font">Bu dosya bir TrueType veya OpenType yazı tipi değil.</string>
     <string name="editor_font_too_large">Yazı tipi %1$d MB sınırından büyük.</string>
-    <string name="editor_font_unreadable">Folio bu dosyayı okuyamadı. Tekrar deneyin.</string>
+    <string name="editor_font_unreadable">Moxue bu dosyayı okuyamadı. Tekrar deneyin.</string>
     <string name="editor_beautify">El yazısını güzelleştir</string>
     <string name="editor_beautify_short">Güzel yaz</string>
     <string name="editor_beautify_size">Metin boyutu</string>
@@ -454,7 +454,7 @@
     <string name="editor_beautify_second_none">Yok</string>
     <string name="editor_beautify_off">Güzelleştir\'i kapat</string>
     <string name="editor_beautify_setup_title">Güzelleştir\'i aç</string>
-    <string name="editor_beautify_setup_text">Güzelleştir, siz yazarken el yazınızı düzgün metne dönüştürür. Folio\'nun yazınızı okuyabilmesi için önce dilinizi indirmesi gerekir.</string>
+    <string name="editor_beautify_setup_text">Güzelleştir, siz yazarken el yazınızı düzgün metne dönüştürür. Moxue\'nun yazınızı okuyabilmesi için önce dilinizi indirmesi gerekir.</string>
     <string name="editor_beautify_setup_size">Yaklaşık 20 MB, yalnızca bir kez. Notlarınız bu cihazda kalır.</string>
     <string name="editor_beautify_setup_downloading">%1$s indiriliyor…</string>
     <string name="editor_beautify_setup_offline">Çevrimdışısınız. İnternete bağlanıp tekrar deneyin.</string>

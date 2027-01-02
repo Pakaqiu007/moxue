@@ -39,7 +39,7 @@ import kotlinx.coroutines.delay
 
 /** The Scribble to erase switch, and whether to explain it: people who forgot it was on thought their ink vanished (issue #43). */
 internal class ScribbleErase(private val preferences: SharedPreferences) {
-    var on by mutableStateOf(preferences.getBoolean(ON, false))
+    var on by mutableStateOf(ScribbleErasePreferences.read(preferences))
         private set
     /** Something was just erased and the person has not been told about the switch yet. */
     var explaining by mutableStateOf(false)
@@ -48,7 +48,7 @@ internal class ScribbleErase(private val preferences: SharedPreferences) {
     fun turn(value: Boolean) {
         on = value
         if (!value) explaining = false
-        preferences.edit().putBoolean(ON, value).apply()
+        preferences.edit().putBoolean(ON, value).putBoolean(ScribbleErasePreferences.KEY_ENABLED, value).apply()
     }
 
     fun erased() { if (on && !preferences.getBoolean(EXPLAINED, false)) explaining = true }

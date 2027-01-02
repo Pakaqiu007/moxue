@@ -276,10 +276,10 @@
     <string name="board_done">Concluído</string>
     <string name="board_share_title">Compartilhar quadro</string>
     <string name="board_link_help">Quem tiver este link vê o quadro e desenha nele ao vivo, em qualquer navegador. A sessão tem criptografia de ponta a ponta.</string>
-    <string name="board_clip_label">Quadro ao vivo do Folio</string>
+    <string name="board_clip_label">Quadro ao vivo do Moxue</string>
     <string name="board_copied">Copiado</string>
     <string name="board_copy_link">Copiar link</string>
-    <string name="board_join_message">Entre no meu quadro do Folio: %1$s</string>
+    <string name="board_join_message">Entre no meu quadro do Moxue: %1$s</string>
     <string name="board_send_live_link">Enviar link ao vivo</string>
     <string name="board_send_link">Enviar link…</string>
     <string name="board_stop_session">Encerrar sessão…</string>
@@ -308,7 +308,7 @@
     <string name="board_retry">Tentar de novo</string>
     <string name="board_webview_missing_title">Falta o WebView do sistema</string>
     <string name="board_webview_missing_detail">Os quadros ao vivo precisam do WebView do sistema Android, que está ausente ou desativado neste aparelho. Instale-o ou ative-o e abra o quadro de novo.</string>
-    <string name="board_update_webview">Abrir a página do WebView</string>
+    <string name="board_update_webview">Abrir configurações de apps</string>
     <string name="reader_contents_collapse_all">Fechar todas as seções</string>
     <string name="reader_contents_expand_all">Abrir todas as seções</string>
     <string name="reader_contents_order_last">Ordem: do fim ao início</string>

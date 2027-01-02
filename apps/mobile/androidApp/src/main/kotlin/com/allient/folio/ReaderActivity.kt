@@ -115,6 +115,7 @@ class ReaderActivity : AppCompatActivity() {
         AppAnalytics.screen("reader")
         // Native navigators are rebuilt from persisted locators, never restored without a Publication.
         super.onCreate(null)
+        HighRefreshRate.attach(this)
         selected = savedInstanceState?.getString("selectionAnchor")?.let { PdfSelection(it, savedInstanceState.getString("selectionText").orEmpty()) }
         enableEdgeToEdge()
         setReaderImmersive()
@@ -165,9 +166,17 @@ class ReaderActivity : AppCompatActivity() {
         direction == 2 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
         else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        HighRefreshRate.applyTo(this)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) setReaderImmersive()
+        if (hasFocus) {
+            setReaderImmersive()
+            HighRefreshRate.applyTo(this)
+        }
     }
     private fun setReaderImmersive() {
         WindowCompat.setDecorFitsSystemWindows(window, !settings.getBoolean("gestureSystemBars", true))
@@ -713,7 +722,11 @@ class ReaderActivity : AppCompatActivity() {
                                 writing = tool != "Read", stylusScroll = tool == "Read", held = { fastScroll.held },
                                 zoomRange = zoomState.smallest..PdfScrollZoom.LARGEST,
                                 zoom = { pdfLiveZoom }, left = { centreAt(pdfLiveZoom) + pdfPanX },
-                                bound = { x, at -> if (at <= 1f) centreAt(at) else x.coerceIn(2f * centreAt(at), 0f) },
+                                bound = { x, at ->
+                                    val centre = centreAt(at)
+                                    val reach = bookPreview.pdfReach(at, (-centre).coerceAtLeast(0f))
+                                    x.coerceIn(centre - reach, centre + reach)
+                                },
                                 commit = { next, x -> pdfPanX = x - centreAt(next); pdfLiveZoom = next; pdfZoom = next }
                             ), state = listState, userScrollEnabled = false) {
                                 items(session.pageCount) { index ->

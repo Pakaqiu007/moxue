@@ -221,7 +221,7 @@
     <string name="editor_add_link">Adicionar link</string>
     <string name="editor_save_pdf">Salvar PDF</string>
     <string name="editor_save_png">Salvar PNG</string>
-    <string name="editor_save_backup">Salvar backup do Folio (.folio)</string>
+    <string name="editor_save_backup">Salvar backup do Moxue</string>
     <string name="editor_save_backup_detail">Caderno editável com a mídia local</string>
     <string name="editor_share_pdf">Compartilhar PDF</string>
     <string name="editor_choose_pdf_pages">Escolher páginas para um PDF…</string>
@@ -442,7 +442,7 @@
     <string name="editor_font_open_site">Abrir o Google Fonts</string>
     <string name="editor_font_step2">Baixe a fonte</string>
     <string name="editor_font_step2_detail">Abra a fonte, toque em “Get font” e depois em “Download all”. O arquivo vai para a pasta Downloads. Não é preciso abri-lo nem descompactá-lo.</string>
-    <string name="editor_font_step3">Adicione ao Folio</string>
+    <string name="editor_font_step3">Adicione ao Moxue</string>
     <string name="editor_font_step3_detail">Volte aqui, toque no botão e escolha o arquivo que você baixou: ZIP, TTF ou OTF.</string>
     <string name="editor_font_choose_file">Escolher o arquivo</string>
     <string name="editor_font_zip_empty">Não há nenhuma fonte TTF ou OTF nesse ZIP.</string>
@@ -450,7 +450,7 @@
     <string name="editor_font_remove">Remover %1$s</string>
     <string name="editor_font_not_font">Esse arquivo não é uma fonte TrueType ou OpenType.</string>
     <string name="editor_font_too_large">A fonte tem mais de %1$d MB.</string>
-    <string name="editor_font_unreadable">O Folio não conseguiu ler esse arquivo. Tente novamente.</string>
+    <string name="editor_font_unreadable">O Moxue não conseguiu ler esse arquivo. Tente novamente.</string>
     <string name="editor_beautify">Embelezar escrita</string>
     <string name="editor_beautify_short">Embelezar</string>
     <string name="editor_beautify_size">Tamanho do texto</string>
@@ -460,7 +460,7 @@
     <string name="editor_beautify_second_none">Nenhum</string>
     <string name="editor_beautify_off">Desativar Embelezar</string>
     <string name="editor_beautify_setup_title">Ativar Embelezar</string>
-    <string name="editor_beautify_setup_text">Embelezar transforma sua escrita em texto limpo enquanto você escreve. Para lê-la, o Folio precisa primeiro baixar o seu idioma.</string>
+    <string name="editor_beautify_setup_text">Embelezar transforma sua escrita em texto limpo enquanto você escreve. Para lê-la, o Moxue precisa primeiro baixar o seu idioma.</string>
     <string name="editor_beautify_setup_size">Cerca de 20 MB, só uma vez. Suas notas não saem deste dispositivo.</string>
     <string name="editor_beautify_setup_downloading">Baixando %1$s…</string>
     <string name="editor_beautify_setup_offline">Você está sem conexão. Conecte-se à internet e tente novamente.</string>

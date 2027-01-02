@@ -1,3 +1,5 @@
+import {resourceHub} from './resource-hub.js'
+import {examBuilder} from './exam-builder.js'
 import {modelStudio} from './studio-panel.js'
 import {locator,modes,parsePodcast} from './studio.js'
 import {el,button,plot} from './plot.js'
@@ -72,9 +74,9 @@ const studioMeta={
  podcast:{icon:'🎙',cls:'st-blue',desc:'双人互动离线朗读'}
 }
 
-export function learning({post,profile,current,input,save,md,renderInlineMath,notice,local,output,isFull,isHome,onTab,getOrigin,startCardChat}){
+export function learning({post,busy,profile,current,input,save,md,renderInlineMath,notice,local,output,isFull,isHome,onTab,getOrigin,startCardChat}){
  const $=s=>document.querySelector(s)
- const panes={chat:$('#pane-chat'),sources:$('#pane-sources'),studio:$('#pane-studio'),deck:$('#pane-deck')}
+ const panes={chat:$('#pane-chat'),sources:$('#pane-sources'),resources:$('#pane-resources'),studio:$('#pane-studio'),deck:$('#pane-deck')}
  const footer=$('footer')
  let popup,ticket='',callback,documents=[],spaces=[],session,activeTab='chat',deckSaved=false,activeReview=null,studioTopic='',sourceMsg='',stayInStudioCollect=false
  const quietRequests=new Map()
@@ -104,8 +106,32 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
   },
  })
 
+ const resources=resourceHub({
+  post,sheet,close,profile,busy:()=>busy?.()||false,notice,
+  refresh:()=>{if(activeTab==='resources')renderResources()},
+  reveal:()=>{setTab('resources')},
+  study(docId,buildExam){
+   if(!documents.some(d=>d.id===docId))post('sources')
+   chooseSources([docId,...ids()])
+   setTab('studio')
+   if(buildExam)exams.enter(docId)
+  }
+ })
+ const exams=examBuilder({
+  post,profile,current,ids,docs:()=>documents,request,sheet,close,md,math:renderInlineMath,notice,
+  recent:resources.recent,
+  refresh:()=>{if(activeTab==='studio')renderStudio()},
+  goSources:()=>{post('sources');setTab('sources')},
+  onDeckSaved:d=>{
+   book.legacy(d)
+   $('#tab-deck').textContent='错题集'+(d.cards?.length?' ('+d.cards.length+')':'')
+  }
+ })
+
  function setTab(tab){
-  if(!isFull()&&(tab==='sources'||tab==='studio'))tab='chat'
+  if(!isFull()&&(tab==='sources'||tab==='resources'||tab==='studio'))tab='chat'
+  if(tab!=='resources')resources.hide()
+  if(tab!=='studio')exams.leave()
   if(activeTab==='deck'&&tab!=='deck'){
    book.leave()
    panes.deck.querySelectorAll('.plot').forEach(x=>x.dispose?.())
@@ -117,6 +143,7 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
   footer.hidden=tab!=='chat'
   onTab?.(tab)
   if(tab==='sources')renderSources()
+  if(tab==='resources')renderResources()
   if(tab==='studio')renderStudio()
   if(tab==='deck')renderDeck()
  }
@@ -249,7 +276,7 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
    for(const b of books)if(b.name.includes(search.value.trim())){
     const row=el('div',list,null,'doc-row')
     el('b',row,(b.name||'未命名笔记')+' · '+b.pages+' 页').style.flex='1'
-    button(row,documents.some(d=>d.refId===b.id)?'同步并关联':'关联',()=>{
+    button(row,documents.some(d=>d.kind==='note'&&d.refId===b.id)?'同步并关联':'关联',()=>{
      importing('正在读取笔记…');post('syncNote',{id:b.id,select:true})
     }).className='primary'
    }
@@ -273,6 +300,11 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
   current().sources=[...new Set(list)].filter(id=>documents.some(x=>x.id===id)).slice(0,12)
   count();save()
  }
+ function renderResources(){
+  const host=panes.resources;host.replaceChildren()
+  const wrap=el('div',host,null,'hub-inner')
+  resources.mount(wrap)
+ }
  function renderSources(){
   const host=panes.sources;host.replaceChildren()
   const wrap=el('div',host,null,'hub-inner')
@@ -285,6 +317,7 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
   const actions=el('div',wrap,null,'bar')
   button(actions,'＋ 关联我的笔记',()=>post('listNotes')).className='primary'
   button(actions,'＋ 导入资料',()=>{warn('请在文件选择器中选择资料');post('documents')}).className='outline-btn'
+  button(actions,'🌐 去资源站找资料',()=>{resources.open();setTab('resources')}).className='outline-btn rh-quick-jump'
   button(actions,'保存为空间',()=>{
    if(!ids().length){warn('先勾选一组资料');return}
    const name=el('input',sheet('保存课程空间'));name.type='search';name.placeholder='课程名称（如 高等数学）';name.maxLength=48
@@ -320,11 +353,14 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
     unpin();chooseSources(cb.checked?[...ids(),doc.id]:ids().filter(id=>id!==doc.id))
     head.lastChild.textContent='已选 '+ids().length+' / 12 份 · 共 '+documents.length+' 份'
    }
+   const rowActions=el('div',item,null,'doc-actions')
    if(doc.kind==='note'){
-    button(item,'打开写',()=>post('openNote',{id:doc.refId})).className='outline-btn'
-    button(item,'同步',()=>{importing('正在同步笔记…');post('syncNote',{id:doc.refId})}).className='ghost-btn'
+    button(rowActions,'打开写',()=>post('openNote',{id:doc.refId})).className='outline-btn'
+    button(rowActions,'同步',()=>{importing('正在同步笔记…');post('syncNote',{id:doc.refId})}).className='ghost-btn'
+   }else{
+    button(rowActions,'打开手写',()=>post('openNote',{id:doc.refId||'',docId:doc.id,name:doc.name})).className='outline-btn'
    }
-   button(item,'移除',e=>{
+   button(rowActions,'移除',e=>{
     if(e.target.textContent==='确认移除')post('forget',{id:doc.id})
     else e.target.textContent='确认移除'
    })
@@ -342,6 +378,7 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
  function renderStudio(){
   const host=panes.studio;host.replaceChildren()
   const wrap=el('div',host,null,'hub-inner sm-hub')
+  if(exams.active){exams.mount(wrap);return}
   const head=el('div',wrap,null,'sec-head')
   el('h3',head,'Studio 复习工坊')
   const chosenDocs=documents.filter(d=>ids().includes(d.id))
@@ -364,6 +401,13 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
   if(isHome())button(srow,'✎ 边学边写',()=>post('openNote',{id:''})).className='outline-btn'
 
   if(studio.mount(wrap,()=>studioTopic.trim())){srow.remove();wrap.querySelector('.sm-selected-docs')?.remove();return}
+  const examEntry=button(wrap,'',()=>exams.enter())
+  examEntry.className='ex-entry-card'
+  el('span',examEntry,'📝','ex-entry-ic')
+  const exTxt=el('span',examEntry,null,'ex-entry-text')
+  el('b',exTxt,'真题仿真卷 · 考前组卷')
+  el('small',exTxt,'选 1–6 份历年真题或讲义，叠加错题薄弱点提炼考点并一键组卷手写开刷')
+  el('span',examEntry,'›','ex-entry-arrow')
   const localHead=el('div',wrap,null,'bar sm-sec-bar')
   el('b',localHead,'本机速览')
   el('small',localHead,'无需联网 · 在「对话」查看')
@@ -381,16 +425,17 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
   }
  }
  function sources(d){
-  close()
+  if(!resources.active)close()
   documents=d.docs||[]
   spaces=d.spaces||[]
-  const existing=ids().filter(id=>documents.some(x=>x.id===id))
+  const remap=d.remapped&&typeof d.remapped==='object'?d.remapped:null
+  const existing=ids().map(id=>remap?.[id]||id).filter(id=>documents.some(x=>x.id===id))
   const added=d.selectedIds||[d.select].filter(Boolean)
   if(added.length)unpin()
   chooseSources([...existing,...added])
   const missed=added.filter(id=>!ids().includes(id)).length
   sourceMsg=[d.message,missed?'已选满 12 份，另有 '+missed+' 份已入库，请手动换选':''].filter(Boolean).join('\n')
-  if(activeTab==='sources'||added.length||d.openSources)setTab('sources')
+  if(activeTab==='sources'||d.openSources||(added.length&&activeTab!=='resources'))setTab('sources')
   else if(activeTab==='studio')renderStudio()
  }
  let player
@@ -1004,12 +1049,14 @@ export function learning({post,profile,current,input,save,md,renderInlineMath,no
  }
 
  $('#tab-sources').onclick=()=>{post('sources');setTab('sources')}
+ $('#tab-resources').onclick=()=>{resources.open();setTab('resources')}
  $('#tab-chat').onclick=()=>setTab('chat')
- $('#tab-studio').onclick=()=>{if(!documents.length)post('sources');setTab('studio')}
+ $('#tab-studio').onclick=()=>{exams.leave();if(!documents.length)post('sources');setTab('studio')}
  $('#tab-deck').onclick=()=>{showDeck('cards');book.index()}
 
- return {setTab,pin,unpin,pending,restore,cite,podcast,quiz,silence,count,close,remember,readImage,viewPicture,collect,quickSave,quickAnswer,excerpts,ids,
+ return {resourceReply:resources.receive,setTab,pin,unpin,pending,restore,cite,podcast,quiz,silence,count,close,remember,readImage,viewPicture,collect,quickSave,quickAnswer,excerpts,ids,
   receive(d){
+   if(resources.receive(d)||exams.receive(d))return
    if(d.type?.startsWith('studio')){studio.receive(d);return}
    if(book.receive(d))return
    if(d.type==='picture')loads.get(d.id)?.finish(d.src)

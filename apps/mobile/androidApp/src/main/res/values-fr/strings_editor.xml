@@ -221,7 +221,7 @@
     <string name="editor_add_link">Ajouter le lien</string>
     <string name="editor_save_pdf">Enregistrer en PDF</string>
     <string name="editor_save_png">Enregistrer en PNG</string>
-    <string name="editor_save_backup">Enregistrer une sauvegarde Folio (.folio)</string>
+    <string name="editor_save_backup">Enregistrer une sauvegarde Moxue</string>
     <string name="editor_save_backup_detail">Carnet modifiable avec ses médias locaux</string>
     <string name="editor_share_pdf">Partager en PDF</string>
     <string name="editor_choose_pdf_pages">Choisir les pages d’un PDF…</string>
@@ -442,7 +442,7 @@
     <string name="editor_font_open_site">Ouvrir Google Fonts</string>
     <string name="editor_font_step2">Téléchargez-la</string>
     <string name="editor_font_step2_detail">Ouvrez la police, touchez « Get font », puis « Download all ». Le fichier va dans vos téléchargements. Inutile de l\'ouvrir ou de le décompresser.</string>
-    <string name="editor_font_step3">Ajoutez-la à Folio</string>
+    <string name="editor_font_step3">Ajoutez-la à Moxue</string>
     <string name="editor_font_step3_detail">Revenez ici, touchez le bouton et choisissez le fichier téléchargé : ZIP, TTF ou OTF.</string>
     <string name="editor_font_choose_file">Choisir le fichier</string>
     <string name="editor_font_zip_empty">Ce ZIP ne contient aucune police TTF ou OTF.</string>
@@ -450,7 +450,7 @@
     <string name="editor_font_remove">Retirer %1$s</string>
     <string name="editor_font_not_font">Ce fichier n\'est pas une police TrueType ou OpenType.</string>
     <string name="editor_font_too_large">La police dépasse %1$d Mo.</string>
-    <string name="editor_font_unreadable">Folio n\'a pas pu lire ce fichier. Réessayez.</string>
+    <string name="editor_font_unreadable">Moxue n\'a pas pu lire ce fichier. Réessayez.</string>
     <string name="editor_beautify">Embellir l\'écriture</string>
     <string name="editor_beautify_short">Embellir</string>
     <string name="editor_beautify_size">Taille du texte</string>
@@ -460,7 +460,7 @@
     <string name="editor_beautify_second_none">Aucune</string>
     <string name="editor_beautify_off">Désactiver l\'embellissement</string>
     <string name="editor_beautify_setup_title">Activer Embellir</string>
-    <string name="editor_beautify_setup_text">Embellir transforme votre écriture en texte soigné pendant que vous écrivez. Pour la lire, Folio doit d\'abord télécharger votre langue.</string>
+    <string name="editor_beautify_setup_text">Embellir transforme votre écriture en texte soigné pendant que vous écrivez. Pour la lire, Moxue doit d\'abord télécharger votre langue.</string>
     <string name="editor_beautify_setup_size">Environ 20 Mo, une seule fois. Vos notes restent sur cet appareil.</string>
     <string name="editor_beautify_setup_downloading">Téléchargement : %1$s…</string>
     <string name="editor_beautify_setup_offline">Vous êtes hors ligne. Connectez-vous à Internet et réessayez.</string>

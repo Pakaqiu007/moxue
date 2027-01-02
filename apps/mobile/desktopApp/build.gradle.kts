@@ -33,11 +33,11 @@ compose.desktop {
         mainClass = "com.allient.folio.desktop.MainKt"
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Exe)
-            packageName = "Folio"
+            packageName = "Moxue"
             // The release workflow passes the version of the tag.
             packageVersion = (findProperty("desktopVersion") as String?) ?: "1.0.0"
-            description = "Folio: shows your handwritten notes on the computer"
-            vendor = "Allient"
+            description = "Moxue: shows your handwritten notes on the computer"
+            vendor = "Moxue"
             // What suggestRuntimeModules finds; the installed app has only these parts of Java.
             modules("java.instrument", "jdk.unsupported")
             macOS {
@@ -45,7 +45,7 @@ compose.desktop {
                 iconFile = file("icons/Folio.icns")
                 // macOS asks before an app may look for devices on the network, and shows this reason.
                 infoPlist { extraKeysRawXml = """
-                    <key>NSLocalNetworkUsageDescription</key><string>Folio looks for your tablet on this network to get your notes.</string>
+                    <key>NSLocalNetworkUsageDescription</key><string>Moxue looks for your tablet on this network to get your notes.</string>
                     <key>NSBonjourServices</key><array><string>_folio._tcp</string></array>
                 """ }
             }
@@ -55,7 +55,7 @@ compose.desktop {
                 // Never change it: Windows uses it to replace an installed version.
                 upgradeUuid = "4cf015ea-50c1-4fff-a199-a68dbda424ec"
             }
-            for (extension in listOf("folio", "knotes")) fileAssociation("application/vnd.folio.archive+zip", extension, "Folio notes")
+            for (extension in listOf("folio", "knotes")) fileAssociation("application/vnd.folio.archive+zip", extension, "Moxue notes")
         }
     }
 }

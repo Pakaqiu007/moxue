@@ -134,13 +134,19 @@ internal class NotebookFiles(
     }
 
     fun exportPng(note: Notebook, page: NotebookPage): File = exportFile(note.title, "png").also { output ->
+        try {
+            output.outputStream().use { writePng(note, page, it) }
+        } catch (error: Throwable) { output.delete(); throw error }
+    }
+
+    /** Renders [page] at full export resolution and writes PNG bytes into [output]. */
+    fun writePng(note: Notebook, page: NotebookPage, output: java.io.OutputStream) {
         val (width, height) = exportPageSize(note, page)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             drawExportPage(android.graphics.Canvas(bitmap), note, page)
-            output.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        } catch (error: Throwable) { output.delete(); throw error }
-        finally { bitmap.recycle() }
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+        } finally { bitmap.recycle() }
     }
 
     /** A page as exports draw it, [scale] times their size. The caller recycles it. */
@@ -232,7 +238,7 @@ internal class NotebookFiles(
         try {
             val snapshot = deck ?: DeckBackup.capture(context, checkActive).also { captured = it }
             val manifest = if (snapshot.file == null) base else JSONObject(base).put(DeckBackup.HASH, snapshot.digest).toString()
-            writeArchive("Folio Library Backup", verify = {
+            writeArchive("Moxue Library Backup", verify = {
                 beforeVerify(it)
                 verifyLibraryBackup(it, notebooks, checkActive, marks, snapshot.digest)
             }, checkActive = checkActive) { archive ->
@@ -372,7 +378,7 @@ internal class NotebookFiles(
 
     private fun requireLibraryManifest(manifest: JObject) {
         requireSupportedManifest(manifest)
-        requireUser(manifest.optString("archiveType") == "library" && manifest.optString("compression") == "zip+zstd-json", R.string.error_backup_not_library) { "This is not a supported Folio library backup." }
+        requireUser(manifest.optString("archiveType") == "library" && manifest.optString("compression") == "zip+zstd-json", R.string.error_backup_not_library) { "This is not a supported Moxue library backup." }
     }
 
     /** Checks the library index's version and folders and returns the folder IDs. */
@@ -873,8 +879,7 @@ internal class NotebookFiles(
         BitmapFactory.decodeFile(path, bounds)
         requireUser(bounds.outWidth > 0 && bounds.outHeight > 0, R.string.error_image_unsupported) { "This image format cannot be opened." }
         val rotation = runCatching { androidx.exifinterface.media.ExifInterface(path).rotationDegrees }.getOrDefault(0)
-        val imageRatio = if (rotation == 90 || rotation == 270) bounds.outHeight.toFloat() / bounds.outWidth
-            else bounds.outWidth.toFloat() / bounds.outHeight
+        val imageRatio = ImageStickerEngine.upright(bounds.outWidth, bounds.outHeight, rotation).aspectRatio
         val pageRatio = 1f / pageHeightRatio(pageAspect)
         val width = if (imageRatio >= pageRatio) 1f else imageRatio / pageRatio
         val height = if (imageRatio >= pageRatio) pageRatio / imageRatio else 1f
@@ -902,7 +907,9 @@ internal class NotebookFiles(
     fun pdfPageCount(uri: Uri): Int = withPdf(uri) { it.pageCount }
 
     /** Opens a copy of an untrusted PDF within the import limits (size, free storage, page count). */
-    private fun <T> withPdf(uri: Uri, use: (PdfRenderer) -> T): T {
+    private fun <T> withPdf(uri: Uri, use: (PdfRenderer) -> T): T = withPdfFile(uri) { _, renderer -> use(renderer) }
+
+    private fun <T> withPdfFile(uri: Uri, use: (File, PdfRenderer) -> T): T {
         // PdfRenderer requires a seekable descriptor; SAF providers may return a pipe.
         val localPdf = File(context.cacheDir, "pdf-import-${UUID.randomUUID()}.pdf")
         try {
@@ -912,7 +919,7 @@ internal class NotebookFiles(
                 // Each page becomes a picture, so pages (not file size) are what a notebook import is capped on.
                 requireUser(renderer.pageCount <= MAX_PDF_PAGES, R.string.error_pdf_too_many_pages, renderer.pageCount, MAX_PDF_PAGES) {
                     "This PDF has ${renderer.pageCount} pages; a notebook holds up to $MAX_PDF_PAGES. Open it as a book instead." }
-                use(renderer)
+                use(localPdf, renderer)
             } }
         } finally { localPdf.delete() }
     }
@@ -1003,9 +1010,11 @@ internal class NotebookFiles(
     fun importPdfPages(uri: Uri, pageAspect: Float? = null): ImportedPages {
         val copied = mutableListOf<File>()
         try {
-            return withPdf(uri) { renderer ->
+            return withPdfFile(uri) { localPdf, renderer ->
                 val aspect = pageAspect ?: renderer.openPage(0).use { first -> landscapePageAspect(first.width, first.height) }
-                ImportedPages((0 until renderer.pageCount).map { index -> NotebookPage(images = listOf(pictureOfPage(renderer, index, aspect, copied))) }, aspect)
+                val pages = (0 until renderer.pageCount).map { index -> NotebookPage(images = listOf(pictureOfPage(renderer, index, aspect, copied))) }
+                val outlines = bindOutlinePageIds(extractPdfOutlines(localPdf, renderer.pageCount), pages.map { it.id })
+                ImportedPages(pages, aspect, outlines)
             }
         } catch (error: Throwable) { copied.forEach(File::delete); throw error }
     }
@@ -1218,6 +1227,12 @@ internal class NotebookFiles(
         val parts = ArrayDeque<String>()
         path.split('/').forEach { part -> when (part) { "", "." -> Unit; ".." -> parts.removeLastOrNull(); else -> parts.addLast(part) } }
         return parts.joinToString("/")
+    }
+
+    internal fun resourceTextPages(text: String): List<NotebookPage> {
+        val pages = epubTextPages(listOf(text.lines()))
+        require(pages.isNotEmpty() && pages.size <= MAX_EPUB_PAGES)
+        return pages
     }
 
     private fun epubTextPages(chapters: List<List<String>>): List<NotebookPage> {

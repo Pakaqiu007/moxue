@@ -35,19 +35,39 @@ internal class ScrollIntent(private val slop: Float) {
     fun canPull() = !multi && moved && -travelY > abs(travelX) * 1.25f
 }
 
+/** Keep the unconstrained pinch origin while a growing sheet is forced to centre.
+ * A pure drag or a reversal rebases at the visible edge, so backtracking is immediate. */
+internal class PinchOrigin {
+    private var projected = 0f
+    private var growing = false
+    fun reset() { growing = false }
+    fun project(origin: Float, from: Float, to: Float, ratio: Float): Float {
+        val base = if (growing && ratio > 1f) projected else origin
+        projected = projectAxis(base, from, to, ratio)
+        growing = ratio > 1f
+        return projected
+    }
+}
+
 /** Use an absolute span, so clamping or an event batch cannot accumulate scale error. */
 internal class PinchSpan {
     private var start = 0f
     private var initialZoom = 1f
     private var scaling = false
+    private var focusX = 0f
+    private var focusY = 0f
+    private var activated = false
 
-    fun reset(span: Float, zoom: Float) {
+    fun reset(span: Float, zoom: Float, x: Float = 0f, y: Float = 0f) {
+        focusX = x
+        focusY = y
+        activated = false
         start = span
         initialZoom = zoom
         scaling = false
     }
 
-    fun zoom(span: Float, slop: Float, min: Float, max: Float): Float? {
+    fun zoom(span: Float, slop: Float, min: Float, max: Float, x: Float = focusX, y: Float = focusY): Float? {
         if (!span.isFinite() || span < 1f) return null
         // Two contacts may initially share a pixel. Establish a usable baseline
         // without turning that first separation into an extreme zoom.
@@ -55,9 +75,25 @@ internal class PinchSpan {
             start = span
             return null
         }
-        if (!scaling && abs(span - start) <= slop) return null
-        scaling = true
-        return (initialZoom * span / start).coerceIn(min, max)
+        val change = span - start
+        val distance = abs(change)
+        if (!activated) {
+            val panMoved = kotlin.math.hypot(x - focusX, y - focusY) > slop
+            if (distance <= slop && !panMoved) return null
+            activated = true
+            // If centroid translation engaged first while span barely changed, keep pure pan
+            // until span actually crosses slop so minor finger wobble never triggers accidental zoom.
+            if (distance <= slop) return null
+        } else if (!scaling && distance <= slop) {
+            return null
+        }
+        if (distance >= 2f * slop) scaling = true
+        // Ease into the absolute ratio, preserving the full range and exact reversals.
+        val effective = if (scaling) span else {
+            val t = (distance / slop - 1f).coerceIn(0f, 1f)
+            start + change * t * t * (3f - 2f * t)
+        }
+        return (initialZoom * effective / start).coerceIn(min, max)
     }
 }
 

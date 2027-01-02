@@ -7,10 +7,10 @@
     <string name="share_tab_browser">Browser</string>
     <string name="share_tab_app">Mac or Windows app</string>
     <string name="share_app_lead">Your notes in an app on your computer: live while you write, kept there encrypted to read offline, and searchable.</string>
-    <string name="share_app_step_get">On the computer, download Folio for Mac or Windows from:</string>
+    <string name="share_app_step_get">Check which desktop versions are available:</string>
     <string name="share_app_step_wifi">Connect the computer to the same Wi-Fi as this device.</string>
     <string name="share_app_step_start">Tap “%1$s” here.</string>
-    <string name="share_app_step_connect">On the computer, open Folio and choose “Get notes from tablet”, then this device. If both show the same code, confirm it on both.</string>
+    <string name="share_app_step_connect">On the computer, open Moxue and choose “Get notes from tablet”, then this device. If both show the same code, confirm it on both.</string>
     <string name="share_app_start">Show my notes</string>
     <string name="share_step_wifi">Connect the computer or phone to the same Wi-Fi as this device.</string>
     <string name="share_step_open">On the computer or phone, open this page in Chrome or Edge:</string>
@@ -18,7 +18,7 @@
     <string name="share_step_code">Both devices show a code. If it is the same, tap “%1$s” here.</string>
     <string name="share_all">Show all my notes</string>
     <string name="share_all_detail">With your books. The browser can also search, download, organise them in folders and upload files here</string>
-    <string name="share_offline">No internet?</string>
+    <string name="share_offline">Allow local sharing</string>
     <string name="share_offline_detail">Opens the page from this device. Use it only on a Wi-Fi you trust: the page itself is not protected on its way.</string>
     <string name="share_ask_title">Is %1$s yours?</string>
     <string name="share_ask_note">Allow it only if it shows this same code. It will see this note while you share it.</string>
@@ -26,8 +26,8 @@
     <string name="share_watching">Shown in %1$s</string>
     <string name="share_stop">Stop</string>
     <string name="share_close">Close</string>
-    <string name="share_failed">Folio could not start sharing. Close this and try again.</string>
-    <string name="share_blocked_body">Browsers called several times without your approval, so Folio stopped answering. Close this and open it again to continue.</string>
-    <string name="share_permission_body">Android asks before an app can talk to other devices on your Wi-Fi. Folio uses it only to show your notes where you say.</string>
+    <string name="share_failed">Moxue could not start sharing. Close this and try again.</string>
+    <string name="share_blocked_body">Browsers called several times without your approval, so Moxue stopped answering. Close this and open it again to continue.</string>
+    <string name="share_permission_body">Android asks before an app can talk to other devices on your Wi-Fi. Moxue uses it only to show your notes where you say.</string>
     <string name="share_waiting">Waiting for a browser</string>
 </resources>

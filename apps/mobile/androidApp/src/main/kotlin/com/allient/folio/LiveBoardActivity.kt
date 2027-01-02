@@ -107,6 +107,7 @@ class LiveBoardActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         PenSettings.init(this)
         AppAnalytics.init(this)
+        HighRefreshRate.attach(this)
         AppAnalytics.screen("live_boards")
         enableEdgeToEdge()
         hideSystemBars()
@@ -193,11 +194,8 @@ class LiveBoardActivity : ComponentActivity() {
         openBoard(board, url)
     }
 
-    /** The WebView update page, for a device whose System WebView is missing or disabled. */
     private fun openWebViewUpdate() {
-        val market = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=com.google.android.webview"))
-        val browser = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.webview"))
-        runCatching { startActivity(market) }.recoverCatching { startActivity(browser) }
+        runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)) }
     }
 
     /** Loads [board] (or a room [url]) into the page. The saved scene is read, and the script built, off the main thread, then written to localStorage before Excalidraw starts. */
@@ -311,9 +309,17 @@ class LiveBoardActivity : ComponentActivity() {
     /** Opens Excalidraw's own "Live collaboration" dialog, where a session starts or stops. */
     private fun openSessionDialog() = web?.evaluateJavascript("document.querySelector('.collab-button')?.click()", null)
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        HighRefreshRate.applyTo(this)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            hideSystemBars()
+            HighRefreshRate.applyTo(this)
+        }
     }
 
     /** Full screen like the notebooks: system bars hidden, shown briefly by swiping from an edge. */

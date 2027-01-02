@@ -15,18 +15,18 @@
     <string name="web_open_in_browser">在浏览器中打开</string>
     <string name="web_search_with">搜索引擎</string>
     <string name="web_clear">清除浏览数据</string>
-    <string name="web_clear_detail">清除网站保存在 Folio 迷你浏览器中的 Cookie、登录状态、历史记录和文件。你的笔记和实时白板不受影响。</string>
+    <string name="web_clear_detail">清除网站保存在墨学迷你浏览器中的 Cookie、登录状态、历史记录和文件。你的笔记和实时白板不受影响。</string>
     <string name="web_clear_confirm">清除</string>
     <string name="web_cleared">已清除浏览数据</string>
     <string name="web_start">查点什么</string>
     <string name="web_start_detail">网页在这里打开，就在笔记旁边。选中网页上的文字可加入笔记，长按图片可添加图片。</string>
-    <string name="web_missing">此设备没有 Android System WebView，或它正在更新。Folio 需要它来显示网页。</string>
+    <string name="web_missing">此设备没有 Android System WebView，或它正在更新。墨学需要它来显示网页。</string>
     <string name="web_problem">网页未能打开</string>
     <string name="web_problem_detail">请检查网址和网络连接。</string>
-    <string name="web_problem_secure">此网站没有安全连接（https），Folio 不会打开它。你仍可在浏览器中打开。</string>
-    <string name="web_link_refused">Folio 不会打开这类链接</string>
+    <string name="web_problem_secure">此网站没有安全连接（https），墨学不会打开它。你仍可在浏览器中打开。</string>
+    <string name="web_link_refused">墨学不会打开这类链接</string>
     <string name="web_no_downloads">此处无法下载文件。请在浏览器中打开网页进行下载。</string>
-    <string name="web_no_permissions">网站无法在 Folio 中使用相机或麦克风</string>
+    <string name="web_no_permissions">网站无法在墨学中使用相机或麦克风</string>
     <string name="web_no_app">此设备上没有可打开它的应用</string>
     <string name="web_gone">网页已停止运行，并已重新打开</string>
     <string name="web_outside_title">在其他应用中打开？</string>
@@ -37,7 +37,7 @@
     <string name="web_text_added">文字已加入笔记</string>
     <string name="web_text_cut">已加入页面能容纳的部分。其余内容请选中较短的一段。</string>
     <string name="web_picture_title">将这张图片加入笔记？</string>
-    <string name="web_picture_detail">Folio 会下载图片并放在页面中间。</string>
+    <string name="web_picture_detail">墨学会下载图片并放在页面中间。</string>
     <string name="web_picture_add">添加图片</string>
     <string name="web_picture_adding">正在添加图片…</string>
     <string name="web_picture_failed">无法添加图片</string>
@@ -52,6 +52,6 @@
     <string name="web_loading">正在加载 %1$s…</string>
     <string name="web_says">%1$s 显示</string>
     <string name="web_says_stop">停止显示消息</string>
-    <string name="web_problem_certificate">此网站无法证明其身份：安全证书无效。可能有人冒充该网站，因此 Folio 不会打开它。</string>
-    <string name="web_problem_stopped">该网页反复停止工作或占住屏幕，因此 Folio 已将其关闭。</string>
+    <string name="web_problem_certificate">此网站无法证明其身份：安全证书无效。可能有人冒充该网站，因此墨学不会打开它。</string>
+    <string name="web_problem_stopped">该网页反复停止工作或占住屏幕，因此墨学已将其关闭。</string>
 </resources>

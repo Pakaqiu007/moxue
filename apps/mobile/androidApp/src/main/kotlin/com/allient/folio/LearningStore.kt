@@ -26,6 +26,8 @@ private fun terms(text: String) = words.findAll(text.lowercase()).flatMap {
 }.distinct()
 
 private data class PageSlice(val label: String, val text: String, val pageId: String = "", val pageIndex: Int = -1, val outline: String = "")
+private data class PassageChunk(val label: String, val text: String, val pageId: String, val pageIndex: Int, val outline: String)
+internal data class FileImportResult(val docId: String, val refId: String, val deduplicated: Boolean)
 internal class CourseImportError(val hint: String) : Exception()
 private fun checkCourse(valid: Boolean, hint: String) {
     if (!valid) throw CourseImportError(hint)
@@ -45,7 +47,186 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         db.execSQL("CREATE TABLE passage_meta(doc TEXT,location TEXT,page_id TEXT,page_index INTEGER,outline TEXT DEFAULT '',PRIMARY KEY(doc,location))")
         db.execSQL("CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,doc_ids TEXT)")
         db.execSQL("CREATE TABLE cards(id TEXT PRIMARY KEY,title TEXT,tags TEXT,payload TEXT,schedule TEXT)")
+        ensureFingerprints(db)
         DeckStore(db).create()
+    }
+
+    private fun ensureFingerprints(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS doc_fingerprints(doc_id TEXT PRIMARY KEY,content_hash TEXT NOT NULL DEFAULT '',text_hash TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE INDEX IF NOT EXISTS doc_fingerprints_content ON doc_fingerprints(content_hash)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS doc_fingerprints_text ON doc_fingerprints(text_hash)")
+    }
+
+    private fun nextTopTimestamp(db: SQLiteDatabase): Long {
+        val maxUpdated = db.rawQuery("SELECT COALESCE(MAX(updated_at), 0) FROM docs", null).use {
+            if (it.moveToFirst()) it.getLong(0) else 0L
+        }
+        return maxOf(System.currentTimeMillis(), maxUpdated + 1L)
+    }
+
+    private fun chunkSlices(pages: List<PageSlice>): List<PassageChunk> = buildList {
+        for (slice in pages) {
+            val s = slice.text
+            var start = 0
+            var chunkIndex = 0
+            while (true) {
+                var end = minOf(start + 960, s.length)
+                if (end < s.length) {
+                    val boundary = s.lastIndexOfAny(charArrayOf('。', '！', '？', '?', '!', ';', '；', '\n'), end - 1)
+                    if (boundary > start + 520) end = boundary + 1
+                }
+                val part = s.substring(start, end).trim()
+                if (part.isNotEmpty()) {
+                    chunkIndex++
+                    val label = if (start == 0 && end == s.length) slice.label else "${slice.label} · 段 $chunkIndex"
+                    add(PassageChunk(label, part, slice.pageId, slice.pageIndex, slice.outline))
+                }
+                if (end >= s.length) break
+                start = (end - 120).coerceAtLeast(start + 1)
+            }
+        }
+    }
+
+    private fun backfillMissingTextHashes(db: SQLiteDatabase) {
+        ensureFingerprints(db)
+        val missing = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT d.id FROM docs d LEFT JOIN doc_fingerprints f ON f.doc_id=d.id WHERE COALESCE(d.kind,'file')='file' AND COALESCE(f.text_hash,'')=''",
+            null
+        ).use { c ->
+            while (c.moveToNext()) missing += c.getString(0)
+        }
+        if (missing.isEmpty()) return
+        for (docId in missing) {
+            val pairs = mutableListOf<Pair<String, String>>()
+            db.rawQuery("SELECT location,body FROM passages WHERE doc=? ORDER BY rowid", arrayOf(docId)).use { c ->
+                while (c.moveToNext()) pairs += c.getString(0).orEmpty() to c.getString(1).orEmpty()
+            }
+            val textHash = LearningDeduplicator.textFingerprint(pairs)
+            if (textHash.isNotEmpty()) {
+                val existingHash = db.rawQuery("SELECT content_hash FROM doc_fingerprints WHERE doc_id=?", arrayOf(docId)).use {
+                    if (it.moveToFirst()) it.getString(0).orEmpty() else ""
+                }
+                db.execSQL(
+                    "INSERT OR REPLACE INTO doc_fingerprints(doc_id,content_hash,text_hash) VALUES(?,?,?)",
+                    arrayOf(docId, existingHash, textHash)
+                )
+            }
+        }
+    }
+
+    fun findExistingFileByHash(contentHash: String): Pair<String, String>? {
+        if (contentHash.isBlank()) return null
+        val db = writableDatabase
+        ensureFingerprints(db)
+        return findFileByContentHash(db, contentHash)
+    }
+
+    private fun findFileByContentHash(db: SQLiteDatabase, contentHash: String): Pair<String, String>? {
+        if (contentHash.isBlank()) return null
+        return db.rawQuery(
+            """SELECT d.id,COALESCE(d.ref_id,'') FROM docs d
+               JOIN doc_fingerprints f ON f.doc_id=d.id
+               WHERE COALESCE(d.kind,'file')='file' AND f.content_hash=?
+               ORDER BY CASE WHEN COALESCE(d.ref_id,'')<>'' THEN 0 ELSE 1 END, d.updated_at DESC, d.rowid DESC LIMIT 1""",
+            arrayOf(contentHash)
+        ).use { if (it.moveToFirst()) it.getString(0) to it.getString(1) else null }
+    }
+
+    private fun findFileByTextHashAndTitle(db: SQLiteDatabase, textHash: String, name: String): Pair<String, String>? {
+        if (textHash.isBlank()) return null
+        val key = DocumentTitles.matchKey(name)
+        if (key.isEmpty()) return null
+        return db.rawQuery(
+            """SELECT d.id,d.name,COALESCE(d.ref_id,'') FROM docs d
+               JOIN doc_fingerprints f ON f.doc_id=d.id
+               WHERE COALESCE(d.kind,'file')='file' AND f.text_hash=?
+               ORDER BY CASE WHEN COALESCE(d.ref_id,'')<>'' THEN 0 ELSE 1 END, d.updated_at DESC, d.rowid DESC""",
+            arrayOf(textHash)
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (DocumentTitles.matchKey(c.getString(1).orEmpty()) == key) {
+                    return@use c.getString(0) to c.getString(2)
+                }
+            }
+            null
+        }
+    }
+
+    fun bindNotebook(docId: String, notebookId: String) {
+        if (docId.isBlank() || notebookId.isBlank()) return
+        writableDatabase.execSQL("UPDATE docs SET ref_id=? WHERE id=?", arrayOf(notebookId, docId))
+    }
+
+    fun cleanupLegacyDuplicates(
+        protectedDocIds: Set<String> = emptySet(),
+        liveNotebookIds: Set<String> = emptySet(),
+    ): Map<String, String> {
+        val db = writableDatabase
+        ensureFingerprints(db)
+        backfillMissingTextHashes(db)
+        val records = mutableListOf<DocRecord>()
+        db.rawQuery(
+            """SELECT d.id,d.name,d.pages,COALESCE(d.kind,'file'),COALESCE(d.ref_id,''),COALESCE(d.updated_at,0),d.rowid,
+                      COALESCE(f.content_hash,''),COALESCE(f.text_hash,'')
+               FROM docs d LEFT JOIN doc_fingerprints f ON f.doc_id=d.id
+               WHERE COALESCE(d.kind,'file')='file'""",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                records += DocRecord(
+                    id = c.getString(0),
+                    name = c.getString(1).orEmpty(),
+                    pages = c.getInt(2),
+                    kind = c.getString(3),
+                    refId = c.getString(4),
+                    updatedAt = c.getLong(5),
+                    rowOrder = c.getLong(6),
+                    contentHash = c.getString(7),
+                    textHash = c.getString(8),
+                )
+            }
+        }
+        val spaceRows = mutableListOf<Pair<String, List<String>>>()
+        val spaceReferenced = mutableSetOf<String>()
+        db.rawQuery("SELECT id,doc_ids FROM spaces", null).use { c ->
+            while (c.moveToNext()) {
+                val sid = c.getString(0)
+                val ids = runCatching {
+                    val arr = JSONArray(c.getString(1))
+                    List(arr.length()) { arr.getString(it) }
+                }.getOrDefault(emptyList())
+                spaceRows += sid to ids
+                spaceReferenced += ids
+            }
+        }
+        val plan = LearningDeduplicator.planLegacyMerge(records, spaceReferenced, protectedDocIds, liveNotebookIds)
+        if (plan.deleteIds.isEmpty()) return emptyMap()
+        db.beginTransaction()
+        try {
+            for ((keeperId, refId) in plan.transferRefId) {
+                db.execSQL("UPDATE docs SET ref_id=? WHERE id=? AND COALESCE(ref_id,'')=''", arrayOf(refId, keeperId))
+            }
+            for ((keeperId, contentHash) in plan.transferContentHash) {
+                db.execSQL("UPDATE doc_fingerprints SET content_hash=? WHERE doc_id=? AND content_hash=''", arrayOf(contentHash, keeperId))
+            }
+            for ((sid, ids) in spaceRows) {
+                val updated = ids.map { plan.remapToKeeper[it] ?: it }.distinct()
+                if (updated != ids) {
+                    db.execSQL("UPDATE spaces SET doc_ids=? WHERE id=?", arrayOf(JSONArray(updated).toString(), sid))
+                }
+            }
+            for (dupId in plan.deleteIds) {
+                db.delete("passages", "doc=?", arrayOf(dupId))
+                db.delete("passage_meta", "doc=?", arrayOf(dupId))
+                db.delete("doc_fingerprints", "doc_id=?", arrayOf(dupId))
+                db.delete("docs", "id=?", arrayOf(dupId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return plan.remapToKeeper
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
@@ -59,7 +240,7 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         if (old < 3) DeckStore(db).create()
     }
 
-    fun importUri(uri: Uri, progress: (String) -> Unit = {}): String {
+    fun stageUri(uri: Uri, progress: (String) -> Unit = {}): Pair<String, File> {
         val cr = ctx.contentResolver
         val display = runCatching { cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
@@ -69,6 +250,9 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
             "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
             "text/plain" -> "txt"
+            "image/png" -> "png"
+            "image/jpeg" -> "jpg"
+            "image/webp" -> "webp"
             else -> ""
         }
         val name = if (suffix.isNotBlank() && '.' !in display) "$display.$suffix" else display
@@ -88,12 +272,40 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                     }
                 }
             }
+            return name.takeLast(120) to tmp
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
+    }
+
+    fun importUri(uri: Uri, progress: (String) -> Unit = {}): String {
+        val (name, tmp) = stageUri(uri, progress)
+        try {
             progress("正在提取文字")
-            return importFile(name.takeLast(120), tmp, progress)
+            return importFile(name, tmp, progress)
         } finally { tmp.delete() }
     }
 
-    fun importFile(name: String, file: File, progress: (String) -> Unit = {}): String {
+    fun importFile(name: String, file: File, progress: (String) -> Unit = {}): String =
+        importFileWithMeta(name, file, progress = progress).docId
+
+    fun importFileWithMeta(
+        name: String,
+        file: File,
+        refId: String = "",
+        contentHash: String = "",
+        progress: (String) -> Unit = {},
+    ): FileImportResult {
+        val db = writableDatabase
+        ensureFingerprints(db)
+        val fileHash = contentHash.ifBlank { LearningDeduplicator.sha256Hex(file) }
+        findFileByContentHash(db, fileHash)?.let { (existingId, existingRef) ->
+            val top = nextTopTimestamp(db)
+            val finalRef = existingRef.ifBlank { refId }
+            db.execSQL("UPDATE docs SET updated_at=?, ref_id=? WHERE id=?", arrayOf<Any>(top, finalRef, existingId))
+            return FileImportResult(existingId, finalRef, deduplicated = true)
+        }
         val pages = mutableListOf<PageSlice>()
         var count = 0
         fun add(label: String, raw: String, pageIndex: Int = -1) {
@@ -103,6 +315,25 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
             if (s.isNotEmpty()) pages.add(PageSlice(label, s, "", pageIndex))
         }
         when (name.substringAfterLast('.').lowercase()) {
+            "png","jpg","jpeg","webp" -> {
+                progress("正在本机识别图片")
+                val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(file.path, options)
+                checkCourse(options.outWidth > 0 && options.outHeight > 0, "图片无法读取")
+                while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize.coerceAtLeast(1) > 3072)
+                    options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+                options.inJustDecodeBounds = false
+                val picture = android.graphics.BitmapFactory.decodeFile(file.path, options)
+                    ?: throw CourseImportError("图片无法读取")
+                CourseOcr(ctx).use { add("图片", it.text(picture), 0) }
+            }
+            "doc","ppt" -> {
+                checkCourse(file.length() <= 32L shl 20, "旧版文档超过 32 MiB，请转换后导入")
+                if (name.endsWith(".doc", true)) add("正文", legacyWordParagraphs(file.readBytes()).joinToString("\n"), 0)
+                else legacyPowerPointSlides(file.readBytes()).forEachIndexed { index, lines ->
+                    add("第 ${index+1} 页", lines.joinToString("\n"), index)
+                }
+            }
             "pdf" -> {
                 PDFBoxResourceLoader.init(ctx.applicationContext)
                 PDDocument.load(file, MemoryUsageSetting.setupMixed(8L shl 20)).use { doc ->
@@ -182,9 +413,26 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         }
         checkCourse(pages.isNotEmpty(),"没有提取到可检索文字，请检查文件内容，或选择有文字层的版本")
         progress("正在建立索引")
+        val chunks = chunkSlices(pages)
+        val textHash = LearningDeduplicator.textFingerprint(chunks.map { it.label to it.text })
+        backfillMissingTextHashes(db)
+        findFileByTextHashAndTitle(db, textHash, name)?.let { (existingId, existingRef) ->
+            val top = nextTopTimestamp(db)
+            val finalRef = existingRef.ifBlank { refId }
+            db.beginTransaction()
+            try {
+                db.execSQL("UPDATE docs SET updated_at=?, ref_id=? WHERE id=?", arrayOf<Any>(top, finalRef, existingId))
+                db.execSQL(
+                    "INSERT OR REPLACE INTO doc_fingerprints(doc_id,content_hash,text_hash) VALUES(?,?,?)",
+                    arrayOf(existingId, fileHash, textHash)
+                )
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            return FileImportResult(existingId, finalRef, deduplicated = true)
+        }
         val id = UUID.randomUUID().toString()
-        writeDocument(id, name, "file", "", System.currentTimeMillis(), pages)
-        return id
+        writeDocument(id, name, "file", refId, nextTopTimestamp(db), pages, chunks, fileHash, textHash)
+        return FileImportResult(id, refId, deduplicated = false)
     }
 
     /** Indexes a local Folio/Moxue notebook (outline, text boxes, sticky notes, cached handwriting) into SQLite. */
@@ -223,44 +471,34 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
 
     private fun writeDocument(
         id: String, name: String, kind: String, refId: String, updatedAt: Long, pages: List<PageSlice>,
+        preChunked: List<PassageChunk>? = null, contentHash: String = "", textHash: String = "",
     ) {
         val db = writableDatabase
+        ensureFingerprints(db)
+        val chunks = preChunked ?: chunkSlices(pages)
         db.beginTransaction()
         try {
             db.delete("passages", "doc=?", arrayOf(id))
             db.delete("passage_meta", "doc=?", arrayOf(id))
             db.execSQL("INSERT OR REPLACE INTO docs(id,name,pages,kind,ref_id,updated_at) VALUES(?,?,?,?,?,?)",
                 arrayOf<Any>(id, name, pages.size, kind, refId, updatedAt))
-            for (slice in pages) {
-                val s = slice.text
-                var start = 0
-                var chunkIndex = 0
-                while (true) {
-                    var end = minOf(start + 960, s.length)
-                    if (end < s.length) {
-                        val boundary = s.lastIndexOfAny(charArrayOf('。', '！', '？', '?', '!', ';', '；', '\n'), end - 1)
-                        if (boundary > start + 520) end = boundary + 1
-                    }
-                    val part = s.substring(start, end).trim()
-                    if (part.isNotEmpty()) {
-                        chunkIndex++
-                        val label = if (start == 0 && end == s.length) slice.label else "${slice.label} · 段 $chunkIndex"
-                        db.execSQL("INSERT INTO passages(doc,location,body,terms) VALUES(?,?,?,?)",
-                            arrayOf(id, label, part, terms(slice.outline + " " + part).joinToString(" ")))
-                        db.execSQL("INSERT OR REPLACE INTO passage_meta(doc,location,page_id,page_index,outline) VALUES(?,?,?,?,?)",
-                            arrayOf<Any>(id, label, slice.pageId, slice.pageIndex, slice.outline))
-                    }
-                    if (end >= s.length) break
-                    start = (end - 120).coerceAtLeast(start + 1)
-                }
+            if (contentHash.isNotEmpty() || textHash.isNotEmpty()) {
+                db.execSQL("INSERT OR REPLACE INTO doc_fingerprints(doc_id,content_hash,text_hash) VALUES(?,?,?)",
+                    arrayOf(id, contentHash, textHash))
+            }
+            for (chunk in chunks) {
+                db.execSQL("INSERT INTO passages(doc,location,body,terms) VALUES(?,?,?,?)",
+                    arrayOf(id, chunk.label, chunk.text, terms(chunk.outline + " " + chunk.text).joinToString(" ")))
+                db.execSQL("INSERT OR REPLACE INTO passage_meta(doc,location,page_id,page_index,outline) VALUES(?,?,?,?,?)",
+                    arrayOf<Any>(id, chunk.label, chunk.pageId, chunk.pageIndex, chunk.outline))
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
 
-    fun sources(message: String = "", selectedDocId: String = ""): JSONObject {
+    fun sources(message: String = "", selectedDocId: String = "", remapped: Map<String, String> = emptyMap()): JSONObject {
         val docs = JSONArray()
-        readableDatabase.rawQuery("SELECT id,name,pages,kind,ref_id,updated_at FROM docs ORDER BY rowid DESC", null).use {
+        readableDatabase.rawQuery("SELECT id,name,pages,kind,ref_id,updated_at FROM docs ORDER BY updated_at DESC, rowid DESC", null).use {
             while (it.moveToNext()) docs.put(jo(
                 "id" to it.getString(0),
                 "name" to it.getString(1),
@@ -277,7 +515,9 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                 spaces.put(jo("id" to it.getString(0), "name" to it.getString(1), "ids" to ids))
             }
         }
-        return jo("type" to "sources", "docs" to docs, "spaces" to spaces, "message" to message, "select" to selectedDocId)
+        return jo("type" to "sources", "docs" to docs, "spaces" to spaces, "message" to message, "select" to selectedDocId).apply {
+            if (remapped.isNotEmpty()) put("remapped", JSONObject(remapped))
+        }
     }
 
     fun readPassage(docId: String, location: String): JSONObject? {
@@ -481,10 +721,12 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         when (d.getString("type")) {
             "sources" -> return sources()
             "forget" -> {
+                ensureFingerprints(db)
                 db.beginTransaction()
                 try {
                     db.delete("passages", "doc=?", arrayOf(id))
                     db.delete("passage_meta", "doc=?", arrayOf(id))
+                    db.delete("doc_fingerprints", "doc_id=?", arrayOf(id))
                     db.delete("docs", "id=?", arrayOf(id))
                     for (space in sources().getJSONArray("spaces").items()) {
                         val ids = space.getJSONArray("ids")

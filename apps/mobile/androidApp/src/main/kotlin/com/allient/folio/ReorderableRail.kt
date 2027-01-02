@@ -45,19 +45,21 @@ private const val OrderKey = "railOrder"
 
 /** Every rail button in default order, including those a notebook or the user's settings hide. */
 private val RailIds = listOf("Template", "Paper", "Pins", "Pan", "Layers", "Shapes", "Lasso", "Fill", "Laser", "Beautify", "Pressure", "Gestures",
-    "Table", "Stickers", "Stamps", "Sticky", "Study", "Timer", "Ruler", "Zoom", "Page layout", "Text", "Insert", "Web", "Pages", "Page +", "Share")
+    "Table", "Stickers", "Stamps", "Sticky", "Study", "Timer", "Ruler", "Zoom", "Page layout", "Text", "Insert", "Web", "Pages", "Page +", "SavePage", "Share")
 
 /**
  * The tools the bar shows. A new bar is short and follows the person's field ([Professions.toolbar]); a bar saved before a
  * tool existed gets it once, then follows the user's choice.
  */
 internal fun initialToolbarTools(saved: Set<String>?, blocksAdded: Boolean, laserAdded: Boolean, pagesAdded: Boolean, studyAdded: Boolean = true,
-                                 stampsAdded: Boolean = true, profession: String = Professions.UNSET, beautifyAdded: Boolean = true): Set<String> {
-    if (saved == null) return Professions.toolbar(profession).toSet()
+                                 stampsAdded: Boolean = true, profession: String = Professions.UNSET, beautifyAdded: Boolean = true,
+                                 savePageAdded: Boolean = true): Set<String> {
+    if (saved == null) return Professions.toolbar(profession).toSet() + "SavePage"
     return (if (blocksAdded) saved else saved + setOf("Table", "Stickers", "Sticky", "Ruler"))
         .let { if (laserAdded) it else it + "Laser" }.let { if (pagesAdded) it else it + "Pages" }
         .let { if (studyAdded) it else it + "Study" }.let { if (stampsAdded) it else it + "Stamps" }
         .let { if (beautifyAdded) it else it + "Beautify" }
+        .let { if (savePageAdded) it else it + "SavePage" }
 }
 
 internal fun readRailOrder(preferences: SharedPreferences): List<String> = mergedOrder(preferences.getString(OrderKey, null)?.split('|').orEmpty(), RailIds)

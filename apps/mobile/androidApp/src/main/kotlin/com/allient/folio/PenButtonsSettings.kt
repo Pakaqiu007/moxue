@@ -91,7 +91,7 @@ internal fun PenButtonsSettings(settings: PenButtonSettings, onChange: (PenButto
 }
 
 @Composable
-private fun <T> PenChoice(label: String, tag: String, value: T, options: List<T>, name: @Composable (T) -> String, onPick: (T) -> Unit) {
+internal fun <T> PenChoice(label: String, tag: String, value: T, options: List<T>, name: @Composable (T) -> String, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f).padding(end = 8.dp), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)

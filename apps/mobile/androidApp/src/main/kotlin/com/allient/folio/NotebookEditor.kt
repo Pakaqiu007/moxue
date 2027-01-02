@@ -99,6 +99,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -176,6 +177,8 @@ internal fun NotebookEditor(
     val preferences = remember { context.getSharedPreferences("editor", Context.MODE_PRIVATE) }
     val coach = remember(notebook.id) { InkCoachState(context, preferences) }
     val screenCapture = rememberScreenRectCaptureController()
+    val floatingScratchpad = remember { FloatingScratchpadState() }
+    val rainRoom = remember { RainRoom() }
     var coachMainOrigin by remember { mutableStateOf(Offset.Zero) }
     var coachMainSize by remember { mutableStateOf(IntSize.Zero) }
     var coachSideOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -216,6 +219,8 @@ internal fun NotebookEditor(
     var previousPen by remember(notebook.id) { mutableStateOf(brushState.options.first()) }
     var showBrush by remember { mutableStateOf(false) }
     var showPages by remember { mutableStateOf(false) }
+    var showOverviewSidebar by rememberSaveable { mutableStateOf(false) }
+    var savingQuickPng by remember { mutableStateOf(false) }
     // The page manager opened from Share, to tick the pages of a PDF.
     var choosingPages by remember { mutableStateOf(false) }
     var focusMode by remember { mutableStateOf(startInFocusMode) }
@@ -292,7 +297,8 @@ internal fun NotebookEditor(
     var toolbarTools by remember {
         mutableStateOf(initialToolbarTools(preferences.getStringSet("toolbarTools", null)?.toSet(), preferences.getBoolean("toolbarBlockToolsAdded", false),
             preferences.getBoolean("toolbarLaserAdded", false), preferences.getBoolean("toolbarPagesAdded", false), preferences.getBoolean("toolbarStudyAdded", false),
-            preferences.getBoolean("toolbarStampsAdded", false), HomePreferencesStore.profession(context), preferences.getBoolean("toolbarBeautifyAdded", false)))
+            preferences.getBoolean("toolbarStampsAdded", false), HomePreferencesStore.profession(context), preferences.getBoolean("toolbarBeautifyAdded", false),
+            preferences.getBoolean("toolbarSavePageAdded", false)))
     }
     var mode by remember { mutableStateOf(CanvasMode.Write) }
     var shape by remember { mutableStateOf(ShapeKind.Rectangle) }
@@ -317,6 +323,9 @@ internal fun NotebookEditor(
     var holdForShapes by remember { mutableStateOf(preferences.getBoolean("holdForShapes", false)) }
     var holds by rememberHoldGestures(preferences)
     val scribble = remember { ScribbleErase(preferences) }
+    var tapBindings by remember(preferences) { mutableStateOf(TapBindings.read(preferences)) }
+    val (scribbleEraseV2Enabled, setScribbleEraseV2Enabled) = rememberScribbleEraseEnabled(preferences)
+    val crossPaneDrag = remember { CrossPaneDragCoordinator() }
     var straightHighlighter by remember { mutableStateOf(preferences.getBoolean("straightHighlighter", false)) }
     LaunchedEffect(holdForShapes, straightHighlighter) {
         preferences.edit().putBoolean("holdForShapes", holdForShapes).putBoolean("straightHighlighter", straightHighlighter).apply()
@@ -496,7 +505,7 @@ internal fun NotebookEditor(
     LaunchedEffect(horizontalPageSwipe, longPressSelectEnabled) {
         preferences.edit().putBoolean("horizontalPageSwipe", horizontalPageSwipe).putBoolean("longPressSelectEnabled", longPressSelectEnabled).apply()
     }
-    LaunchedEffect(toolbarTools) { preferences.edit().putStringSet("toolbarTools", toolbarTools).putBoolean("toolbarBlockToolsAdded", true).putBoolean("toolbarLaserAdded", true).putBoolean("toolbarPagesAdded", true).putBoolean("toolbarStudyAdded", true).putBoolean("toolbarStampsAdded", true).putBoolean("toolbarBeautifyAdded", true).apply() }
+    LaunchedEffect(toolbarTools) { preferences.edit().putStringSet("toolbarTools", toolbarTools).putBoolean("toolbarBlockToolsAdded", true).putBoolean("toolbarLaserAdded", true).putBoolean("toolbarPagesAdded", true).putBoolean("toolbarStudyAdded", true).putBoolean("toolbarStampsAdded", true).putBoolean("toolbarBeautifyAdded", true).putBoolean("toolbarSavePageAdded", true).apply() }
     LaunchedEffect(eraserMode, eraserWidth, eraseActiveLayerOnly, autoReturnToPen) {
         preferences.edit().putString("eraserMode", eraserMode.name).putFloat("eraserWidth", eraserWidth)
             .putBoolean("eraseActiveLayerOnly", eraseActiveLayerOnly).putBoolean("autoReturnToPen", autoReturnToPen).apply()
@@ -829,8 +838,16 @@ internal fun NotebookEditor(
     fun activeCanvas() = desk.target?.view ?: canvas
     fun activeCoachPage() = desk.target?.latest() ?: page
     FollowSpaceChanges(coach, coachTargetNoteId, activeCoachPage(), coachTargetSide)
-    val canInsertSpace = !(desk.target?.note?.infiniteCanvas ?: notebook.infiniteCanvas)
+    fun cancelSpace() { space?.controller?.cancel(); space = null }
+    LaunchedEffect(mode, selectedBrush, rulerOn, laser.on, showBrush, studying, focusMode, desk.picker,
+        shape, zoomBox, coach.selecting, showPages, showOverviewSidebar, classroom.capture, coach.open, floatingScratchpad.visible) {
+        cancelSpace()
+    }
+    LaunchedEffect(sheet) {
+        if (space != null && sheet != null) cancelSpace()
+    }
     fun beginSpace() {
+        if (space != null) { cancelSpace(); return }
         sheet = null
         when {
             desk.sideActive && desk.id != null && desk.target == null -> message = "副页尚未就绪"
@@ -915,6 +932,53 @@ internal fun NotebookEditor(
             finally { busy = null }
         }
     }
+    /** One-tap silent PNG save of the active pane's current page directly into Pictures/墨学 (no SAF picker). */
+    fun quickSaveCurrentPagePng() {
+        if (savingQuickPng) return
+        val side = desk.target
+        val targetNote: Notebook
+        val targetPage: NotebookPage
+        val targetIdx: Int
+        if (side != null) {
+            side.view?.flushInput()
+            val sideNote = side.note ?: return
+            val sidePage = side.latest() ?: return
+            targetNote = sideNote
+            targetPage = sidePage
+            targetIdx = side.index.coerceAtLeast(0)
+        } else {
+            canvas?.flushInput()
+            val current = latestNotebook
+            targetNote = current
+            targetPage = page
+            targetIdx = safeIndex
+        }
+        savingQuickPng = true
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    savePagePngSilently(context, files, targetNote, targetPage, targetIdx)
+                }
+                AppAnalytics.event("notebook_exported", "format" to "quick_png")
+                android.widget.Toast.makeText(
+                    context,
+                    "已保存第 ${saved.pageNumber} 页到相册（${saved.relativePath}）",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                android.widget.Toast.makeText(
+                    context,
+                    "保存本页失败：${error.message ?: "请检查存储权限或空间"}",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            } finally {
+                savingQuickPng = false
+            }
+        }
+    }
+
     /** [only]: the pages of the PDF, in the notebook's order; null for all of them. */
     fun export(kind: String, share: Boolean = false, only: Set<String>? = null) {
         sheet = null
@@ -955,7 +1019,8 @@ internal fun NotebookEditor(
             val destinationLayer = importLayerId
             importKind = null; importPageId = null; sheet = null
             if (target == "template" && destinationId != null) chooseTemplate(uri, destinationId)
-            else if (target != null) repository.importIntoNotebook(uri, notebook.id, target, destinationId, destinationLayer)
+            else if (target != null) repository.importIntoNotebook(uri, notebook.id, target, destinationId, destinationLayer,
+                if (target == "image") stickerDrop(canvas, notebook.infiniteCanvas, pageAspect) else null)
         }
     }
     // Take photo: the camera writes a file, which is shrunk off the main thread and then imported like any picture.
@@ -970,7 +1035,7 @@ internal fun NotebookEditor(
             // ImageDrop takes the page's width / height; the canvas reports height / width.
             val pageShape = if (notebook.infiniteCanvas) 1.6f else canvas?.pageAspect?.takeIf { it > 0f } ?: pageAspect.takeIf { it > 0f } ?: 1.6f
             if (photo != null) repository.importIntoNotebook(photo, notebook.id, "image", destinationId, destinationLayer,
-                ImageDrop(viewportCenterX, viewportCenterY, 1f / pageShape))
+                stickerDrop(canvas, notebook.infiniteCanvas, pageShape))
             else message = resources.getString(R.string.editor_error_camera)
         }
     }
@@ -1034,7 +1099,8 @@ internal fun NotebookEditor(
     }
     fun dropImage(uri: android.net.Uri, pageId: String, point: Offset, pageAspect: Float): Boolean {
         if (!requireEditableLayer()) return false
-        repository.importIntoNotebook(uri, notebook.id, "image", pageId, activeLayer, ImageDrop(point.x, point.y, pageAspect))
+        repository.importIntoNotebook(uri, notebook.id, "image", pageId, activeLayer, ImageDrop(point.x, point.y, pageAspect,
+            resolveVisiblePaperViewport(canvas, notebook.infiniteCanvas, 1f / pageAspect).copy(pageShape = 1f / pageAspect)))
         return true
     }
     /** A page-normalised rectangle of [width] centred on the current view; [aspect] is on-screen height / width. */
@@ -1184,6 +1250,14 @@ internal fun NotebookEditor(
             PenClickAction.PenPicker -> showBrush = true
         }
     }
+    val shortcuts = TapShortcuts(tapBindings) { paneId, action ->
+        if (paneId == MAIN_PANE_ID || desk.paneById(paneId)?.editor != null) {
+            desk.activatePane(paneId)
+            penButton(action)
+            if (action == PenClickAction.Undo) message = "撤销"
+            if (action == PenClickAction.Redo) message = "重做"
+        }
+    }
     fun penAway(action: PenAwayAction) {
         if (action == PenAwayAction.CoachHint) {
             val targetView = activeCanvas()
@@ -1270,8 +1344,7 @@ internal fun NotebookEditor(
         importPicture = { uri ->
             // As a photo that was just taken: half the page wide, in the middle of what's on screen.
             val pageShape = if (notebook.infiniteCanvas) 1.6f else canvas?.pageAspect?.takeIf { it > 0f } ?: pageAspect.takeIf { it > 0f } ?: 1.6f
-            val center = canvas?.shownCenter()
-            repository.importIntoNotebook(uri, notebook.id, "image", page.id, activeLayer, ImageDrop(center?.x ?: viewportCenterX, center?.y ?: viewportCenterY, 1f / pageShape))
+            repository.importIntoNotebook(uri, notebook.id, "image", page.id, activeLayer, stickerDrop(canvas, notebook.infiniteCanvas, pageShape))
         }, say = { message = it }, busy = { busy = it }, written = { beautifyHandled += it }))
     /** Actions from the bar next to a selection that need the editor (clipboard, text editing, the full menu). */
     fun handleCanvasAction(action: CanvasAction) {
@@ -1358,6 +1431,7 @@ internal fun NotebookEditor(
             if (has("Web")) add(RailItem("Web") { InkRailButton(InkIcon.Web, stringResource(R.string.web_tool), { canvas?.flushInput(); sheet = null; if (web.open) web.close() else web.show() }, web.open) })
             if (has("Pages") && !notebook.infiniteCanvas) add(RailItem("Pages") { InkRailButton(InkIcon.PageGrid, stringResource(R.string.tools_tool_pages), { canvas?.flushInput(); showPages = true }) })
             if (has("Page +") && !notebook.infiniteCanvas) add(RailItem("Page +") { InkRailButton(InkIcon.AddPage, stringResource(R.string.editor_rail_page_add), { openToolPanel("page+") }) })
+            if (has("SavePage")) add(RailItem("SavePage") { InkRailButton(InkIcon.SavePage, "存本页", ::quickSaveCurrentPagePng, selected = savingQuickPng) })
             if (has("Share")) add(RailItem("Share") { InkRailButton(InkIcon.Share, stringResource(R.string.editor_rail_share), { openToolPanel("share & export") }) })
         }
     }
@@ -1800,7 +1874,7 @@ internal fun NotebookEditor(
                     }
                 }
                 "insert" -> {
-                    if (canInsertSpace) ToolAction(InkIcon.SplitVertical, "插入空白", "在当前页向下拉出书写空间", ::beginSpace)
+                    ToolAction(InkIcon.SplitVertical, "插入空白", "在当前页向下拉出书写空间", ::beginSpace)
                     // Only what the rail does not already offer (focus mode hides the rail, so everything is listed there).
                     if (focusMode || "Table" !in toolbarTools) ToolAction(InkIcon.Table, stringResource(R.string.editor_rail_table), stringResource(R.string.editor_insert_table_detail)) { sheet = "table" }
                     if (focusMode || "Stickers" !in toolbarTools) ToolAction(InkIcon.Sticker, stringResource(R.string.editor_rail_stickers), stringResource(R.string.editor_stickers_detail)) { sheet = "stickers" }
@@ -1989,6 +2063,7 @@ internal fun NotebookEditor(
                     }
                 }
                 "gestures" -> {
+                    TapBindingSettings(tapBindings) { tapBindings = it; it.write(preferences) }
                     FingerSettings()
                     ToolToggle(stringResource(R.string.editor_touch_zoom), "", pinchToZoom, { pinchToZoom = it })
                     FreePanSetting()
@@ -1997,7 +2072,12 @@ internal fun NotebookEditor(
                     ToolToggle(stringResource(R.string.editor_hold_for_shapes), stringResource(R.string.editor_hold_for_shapes_detail), holdForShapes, { holdForShapes = it })
                     HoldGestureSettings(holds, holdForShapes) { holds = it }
                     ToolToggle(stringResource(R.string.editor_straight_highlighter), stringResource(R.string.editor_straight_highlighter_detail), straightHighlighter, { straightHighlighter = it })
-                    ToolToggle(stringResource(R.string.editor_scribble_erase), stringResource(R.string.editor_scribble_erase_detail), scribble.on, { scribble.turn(it) })
+                    ToolToggle(
+                        stringResource(R.string.editor_scribble_erase),
+                        stringResource(R.string.editor_scribble_erase_detail),
+                        scribbleEraseV2Enabled,
+                        { setScribbleEraseV2Enabled(it); scribble.turn(it) },
+                    )
                     PenButtonsSettings(penButtons, { penButtons = it }, Modifier.padding(vertical = 8.dp))
                 }
                 "customize toolbar" -> {
@@ -2008,7 +2088,7 @@ internal fun NotebookEditor(
                     }
                     // Listed in the bar's own order: drag a grip here, or long-press the bar, to rearrange both.
                     Text(stringResource(R.string.editor_toolbar_reorder_hint), fontSize = 12.sp, color = ChromeMuted)
-                    val tools = listOf("Template", "Layers", "Shapes", "Lasso", "Fill", "Laser", "Beautify", "Pressure", "Gestures", "Table", "Stickers", "Stamps", "Sticky", "Study", "Timer", "Ruler", "Zoom", "Page layout", "Text", "Insert", "Web", "Pages", "Page +", "Share")
+                    val tools = listOf("Template", "Layers", "Shapes", "Lasso", "Fill", "Laser", "Beautify", "Pressure", "Gestures", "Table", "Stickers", "Stamps", "Sticky", "Study", "Timer", "Ruler", "Zoom", "Page layout", "Text", "Insert", "Web", "Pages", "Page +", "SavePage", "Share")
                         .sortedBy { railOrder.indexOf(it) }
                     ReorderableToolList(railOrder, tools, { railOrder = it }, { saveRailOrder(preferences, railOrder) }) { tool ->
                         Text(toolbarToolLabel(tool), Modifier.weight(1f), fontSize = 14.sp)
@@ -2038,15 +2118,15 @@ internal fun NotebookEditor(
                 }
                 "search" -> NotebookSearchPanel(notebook, draft, { draft = it }) { pageIndex = it; sheet = null }
                 "more" -> {
+                    ToolToggle(stringResource(R.string.editor_show_note_tabs), stringResource(R.string.editor_show_note_tabs_detail), showNoteTabs, {
+                        showNoteTabs = it; preferences.edit().putBoolean("showNoteTabs", it).apply()
+                    })
                     if (!notebook.infiniteCanvas && "Page layout" !in toolbarTools) {
                         ToolAction(InkIcon.Pages, stringResource(R.string.editor_tool_page_layout),
                             stringResource(if (effectivePageLayout == "Scroll") R.string.editor_layout_scroll else R.string.editor_layout_single_page)) {
                             openToolPanel("page layout")
                         }
                     }
-                    ToolToggle(stringResource(R.string.editor_show_note_tabs), stringResource(R.string.editor_show_note_tabs_detail), showNoteTabs, {
-                        showNoteTabs = it; preferences.edit().putBoolean("showNoteTabs", it).apply()
-                    })
                     ToolAction(InkIcon.Rename, stringResource(R.string.editor_rename_notebook)) { draft = notebook.title; sheet = "rename" }
                     LocalShareNote.current?.let { share -> ToolAction(InkIcon.Share, stringResource(R.string.share_title), stringResource(R.string.share_detail)) { sheet = null; share() } }
                     ToolAction(InkIcon.Search, stringResource(R.string.editor_search)) { draft = ""; sheet = "search" }
@@ -2099,7 +2179,7 @@ internal fun NotebookEditor(
         fun close() { templatePdf = null; importPageId = null }
         PdfPageDialog(templatePdfPages, key = uri, onUse = { number -> if (target != null) repository.importTemplate(Uri.parse(uri), notebook.id, target, number - 1, templateForAll); close() }, onDismiss = ::close)
     }
-    message?.let { text -> AlertDialog(onDismissRequest = { message = null }, title = { Text("Folio") }, text = { Text(text) }, confirmButton = { TextButton(onClick = { message = null }) { Text(stringResource(R.string.editor_ok)) } }) }
+    message?.let { text -> AlertDialog(onDismissRequest = { message = null }, title = { Text(stringResource(R.string.app_name)) }, text = { Text(text) }, confirmButton = { TextButton(onClick = { message = null }) { Text(stringResource(R.string.editor_ok)) } }) }
     pendingPin?.let { location -> AlertDialog(onDismissRequest = { pendingPin = null }, title = { Text(if (editingPin == null) stringResource(R.string.editor_add_pin) else stringResource(R.string.editor_rename_pin)) },
         text = { OutlinedTextField(pinName, { pinName = it }, label = { Text(stringResource(R.string.editor_pin_name)) }, singleLine = true) },
         confirmButton = { TextButton(enabled = pinName.isNotBlank(), onClick = {
@@ -2119,6 +2199,50 @@ internal fun NotebookEditor(
         }) { Text(stringResource(R.string.editor_remove)) } },
         dismissButton = { TextButton(onClick = { markerToDelete = null }) { Text(stringResource(R.string.editor_cancel)) } },
     ) }
+
+    @Composable fun OverviewSidebarPanel(modifier: Modifier = Modifier) {
+        val side = desk.target
+        val sideNote = side?.note
+        val activeNote = sideNote ?: latestNotebook
+        if (activeNote.infiniteCanvas) return
+        val activePageId = side?.pageId ?: page.id
+        val activePageIndex = if (side != null && sideNote != null) {
+            sideNote.pages.indexOfFirst { it.id == activePageId }.coerceAtLeast(0)
+        } else {
+            safeIndex
+        }
+        val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+        val paneBadge = if (classroom.paired) desk.paneBadgeLabel(rtl) else null
+        DocumentOverviewSidebar(
+            notebook = activeNote,
+            currentPageId = activePageId,
+            currentPageIndex = activePageIndex,
+            paneBadge = paneBadge,
+            onJumpToPage = { targetId, targetIdx ->
+                if (side != null && sideNote != null) {
+                    side.focusPage(desk, targetId)
+                    side.scrollTo?.invoke(targetIdx)
+                } else {
+                    canvas?.flushInput()
+                    val clamped = targetIdx.coerceIn(0, latestNotebook.pages.lastIndex)
+                    if (effectivePageLayout == "Scroll") {
+                        touchedPage = clamped
+                        pageListState.requestScrollToItem(clamped)
+                    }
+                    pageIndex = clamped
+                }
+            },
+            onOpenPageGrid = if (side == null) {
+                {
+                    canvas?.flushInput()
+                    showOverviewSidebar = false
+                    showPages = true
+                }
+            } else null,
+            onClose = { showOverviewSidebar = false },
+            modifier = modifier,
+        )
+    }
 
     @Composable fun Rail() {
         val items = railItems(all = false)
@@ -2152,9 +2276,9 @@ internal fun NotebookEditor(
         }
         v.fingerDrawing=fingerDrawing; v.pinchToZoomEnabled=pinchToZoom
         v.penButtons=penButtons
-        v.onPenButton={ action -> desk.sideActive=true; penButton(action) }
+        v.onPenButton={ action -> editor.paneId?.let(desk::activatePane) ?: run { desk.sideActive = true }; penButton(action) }
         v.holdForShapes=holdForShapes; v.holdErases=holds.erases; v.holdMillis=holds.millis
-        v.scribbleErases=scribble.on; v.onScribbleErased=scribble::erased
+        v.scribbleErases=scribbleEraseV2Enabled; v.onScribbleErased=scribble::erased
         v.straightHighlighter=straightHighlighter; v.drawingScale=drawingScale
         v.onEraseFinished={ if(autoReturnToPen) { selectedBrush=previousPen; mode=CanvasMode.Write } }
         v.longPressSelectEnabled=longPressSelectEnabled && fingerDrawing
@@ -2215,9 +2339,13 @@ internal fun NotebookEditor(
             tabHistory.save(notebook.id, page, undoStack, redoStack, canvas,
                 if (effectivePageLayout == "Scroll") pageListState.tabScroll(notebook, documentZoom, documentPanX, drawingViewportWidthPx, scrollFit(pageFit.fit, pageAspect)) else null)
         }, navigate = { onNavigateNotebook(it, null) }, mainCanvas = { canvas })
+    val deskReading = DeskReading(
+        portraitAspect, notebookFit(pageFit.fit, true), pageLayout == "Scroll", freePanSetting,
+        singleFingerSwipe, horizontalPageSwipe, pinchToZoom, mode, rulerOn, seamlessReading, showPaperMap,
+    )
     Box(Modifier.fillMaxSize().background(FolioColors.Surface).onGloballyPositioned { splitTabs.root = it }
         .onSizeChanged { available=with(displayDensity){it.width.toDp()} }) {
-        val shared = desk.id != null
+        val shared = desk.isMultiPane
         val compactBar = LocalConfiguration.current.screenWidthDp < 600
         NotebookDeskLayout(classroom, splitWidth, railOnRight, header = {
             if (!focusMode) {
@@ -2225,21 +2353,26 @@ internal fun NotebookEditor(
                     primary = ChromeInk, onSurface = ChromeInk, surface = FolioColors.Surface, secondaryContainer = com.allient.folio.FolioBrand.SageSoft,
                     surfaceVariant = FolioColors.SurfaceRaised, surfaceContainerHigh = FolioColors.SurfaceRaised, onSurfaceVariant = ChromeMuted,
                 )) {
-                    DocumentTabs(recentNotes, notebook.id, split = splitTabs,
+                    DocumentTabs(recentNotes, desk.activeNoteId(notebook.id), split = splitTabs,
                         listTitle = stringResource(R.string.editor_recent_notes), tagPrefix = "notebook-note", height = 40.dp,
-                        onHideTabs = { showNoteTabs = false; preferences.edit().putBoolean("showNoteTabs", false).apply() },
+                        onHideTabs = {
+                            showNoteTabs = false
+                            preferences.edit().putBoolean("showNoteTabs", false).apply()
+                            android.widget.Toast.makeText(context, "已隐藏标签栏，可从右上角或「更多」重新打开", android.widget.Toast.LENGTH_SHORT).show()
+                        },
                         onCloseOthers = {
-                            closedNoteTabs = (closedNoteTabs + recentNotes.map { it.id }.filter { it != notebook.id }).toList().takeLast(128).toSet()
+                            val activeId = desk.activeNoteId(notebook.id)
+                            closedNoteTabs = (closedNoteTabs + recentNotes.map { it.id }.filter { it != activeId && it != notebook.id }).toList().takeLast(128).toSet()
                             preferences.edit().putStringSet("closedNoteTabs", closedNoteTabs).apply()
                         },
-                        onSelect = { id -> if (id != notebook.id) { save(); tabActions.switchTab(id) } },
+                        onSelect = { id -> save(); tabActions.switchTab(id) },
                         onClose = { id ->
                             closedNoteTabs = (closedNoteTabs + id).toList().takeLast(128).toSet()
                             preferences.edit().putStringSet("closedNoteTabs", closedNoteTabs).apply()
                             if (id == notebook.id) {
                                 val next = recentNotes.firstOrNull { it.id != id }
                                 save()
-                                if (next == null) { tabActions.flush(); onBack() } else tabActions.switchTab(next.id)
+                                if (next == null) { tabActions.flush(); onBack() } else tabActions.navigateMain(next.id)
                             }
                         },
                     )
@@ -2251,6 +2384,22 @@ internal fun NotebookEditor(
                     InkToolButton(InkIcon.Expand, stringResource(R.string.editor_focus_mode), { focusMode = true }, Modifier.width(44.dp), buttonSize = 44.dp, tag = english.getString(R.string.editor_focus_mode))
                     Box(Modifier.width(1.dp).height(44.dp).background(ChromeLine))
                     InkToolButton(InkIcon.HomeBack, backLabel, { save(); onBack() }, buttonSize = 44.dp)
+                    val activeSidebarNote = desk.target?.note ?: latestNotebook
+                    if (!activeSidebarNote.infiniteCanvas) {
+                        InkToolButton(
+                            InkIcon.SidebarToggle,
+                            "文档目录",
+                            {
+                                activeCanvas()?.flushInput()
+                                showOverviewSidebar = !showOverviewSidebar
+                            },
+                            selected = showOverviewSidebar,
+                            buttonSize = 42.dp,
+                            iconSize = 20.dp,
+                            tint = if (showOverviewSidebar) FolioColors.SageStrong else ChromeInk,
+                            tag = "doc-sidebar",
+                        )
+                    }
                 }
                 val studyPill: @Composable () -> Unit = {
                     var questionMenu by remember { mutableStateOf(false) }
@@ -2282,7 +2431,10 @@ internal fun NotebookEditor(
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(if (active) FolioColors.AccentSoft else Color.Transparent)
                                         .testTag(tag)
-                                        .clickable(role = Role.Button, onClick = onClick)
+                                        .clickable(role = Role.Button) {
+                                            if (tag != "insert-space") cancelSpace()
+                                            onClick()
+                                        }
                                         .semantics { selected = active }
                                         .padding(horizontal = 6.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -2299,16 +2451,72 @@ internal fun NotebookEditor(
                                     )
                                 }
                             }
-                            PillItem(
-                                icon = InkIcon.SplitCurrent,
-                                label = if (desk.id == null) "双开" else "换本",
-                                tag = "study-dual-btn",
-                                active = desk.id != null && !desk.rainActive,
-                            ) {
-                                activeCanvas()?.flushInput()
-                                desk.picker = true
+                            var splitMenu by remember { mutableStateOf(false) }
+                            Box {
+                                PillItem(
+                                    icon = InkIcon.SplitCurrent,
+                                    label = if (!desk.isMultiPane) "双开" else "分屏·${desk.paneCount}",
+                                    tag = "study-dual-btn",
+                                    active = desk.isMultiPane && !desk.rainActive,
+                                ) {
+                                    activeCanvas()?.flushInput()
+                                    if (!desk.isMultiPane) {
+                                        desk.pickerMode = SplitPickerMode.OpenOrReplace
+                                        desk.picker = true
+                                    } else {
+                                        splitMenu = true
+                                    }
+                                }
+                                DropdownMenu(splitMenu, { splitMenu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("＋ 加一栏（${desk.paneCount}/${desk.maxPanesAllowed()} 栏）") },
+                                        onClick = {
+                                            splitMenu = false
+                                            if (desk.canAddPane()) {
+                                                desk.pickerMode = SplitPickerMode.AddPane
+                                                desk.pickerInsertIndex = desk.paneOrder.size
+                                                desk.picker = true
+                                            } else {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "当前屏幕宽度最多支持 ${desk.maxPanesAllowed()} 栏分屏",
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("换当前栏笔记") },
+                                        onClick = {
+                                            splitMenu = false
+                                            desk.pickerMode = SplitPickerMode.OpenOrReplace
+                                            desk.picker = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (desk.paneCount == 2) "交换左右位置" else "轮换分屏顺序") },
+                                        onClick = {
+                                            splitMenu = false
+                                            desk.swapOrRotatePanes()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("关闭当前栏") },
+                                        onClick = {
+                                            splitMenu = false
+                                            splitTabs.request = TabRequest.ClosePane(desk.activePaneId)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("退出全部分屏") },
+                                        onClick = {
+                                            splitMenu = false
+                                            desk.closeAllExtraPanes()
+                                        },
+                                    )
+                                }
                             }
-                            if (canInsertSpace) PillItem(InkIcon.SplitVertical, "插入空白", "insert-space", space != null, ::beginSpace)
+                            PillItem(InkIcon.SplitVertical, "插入空白", "insert-space", space != null, ::beginSpace)
                             PillItem(
                                 icon = InkIcon.RainClass,
                                 label = "雨课堂",
@@ -2374,13 +2582,22 @@ internal fun NotebookEditor(
                                 if (coach.open) coach.collapsed = false else coach.forgetOtherPane()
                             }
                             PillItem(
+                                icon = InkIcon.Sticky,
+                                label = "草稿",
+                                tag = "action-floating-scratchpad",
+                                active = floatingScratchpad.visible && !floatingScratchpad.collapsed,
+                            ) {
+                                activeCanvas()?.flushInput()
+                                floatingScratchpad.toggleOpen()
+                            }
+                            PillItem(
                                 icon = InkIcon.Screenshot,
                                 label = "截屏",
                                 tag = "action-screen-capture",
                                 active = screenCapture.isActive,
                             ) {
                                 activeCanvas()?.flushInput()
-                                screenCapture.startInAppCapture()
+                                screenCapture.startDefaultCapture()
                             }
                         }
                     }
@@ -2407,9 +2624,9 @@ internal fun NotebookEditor(
                     val side=desk.target
                     if (shared && !compactBar) {
                         val label = if (classroom.paired) {
-                            if ((side != null) == (splitTabs.otherSide == TabSide.Left)) "左侧" else "右侧"
+                            desk.paneBadgeLabel(direction == androidx.compose.ui.unit.LayoutDirection.Rtl) ?: "主本"
                         } else if (side != null) "副页" else "主本"
-                        Text(label, Modifier.padding(horizontal = 4.dp), color = ChromeMuted, fontSize = 11.sp)
+                        Text(label, Modifier.padding(horizontal = 4.dp), color = FolioColors.SageText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                     InkToolButton(InkIcon.Undo, stringResource(R.string.editor_undo), ::undo, enabled = (side?.undo ?: undoStack).isNotEmpty(), tag = english.getString(R.string.editor_undo), buttonSize = 38.dp)
                     InkToolButton(InkIcon.Redo, stringResource(R.string.editor_redo), ::redo, enabled = (side?.redo ?: redoStack).isNotEmpty(), tag = english.getString(R.string.editor_redo), buttonSize = 38.dp)
@@ -2433,6 +2650,31 @@ internal fun NotebookEditor(
                     } else InkToolButton(InkIcon.Tag, stringResource(R.string.editor_canvas_pins), { sheet = "pins" }, tag = english.getString(R.string.editor_canvas_pins))
                 }
                 val saveRetry: @Composable () -> Unit = {
+                    if (!showNoteTabs) {
+                        Surface(
+                            modifier = Modifier
+                                .padding(horizontal = 3.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) {
+                                    showNoteTabs = true
+                                    preferences.edit().putBoolean("showNoteTabs", true).apply()
+                                }
+                                .testTag("restore-note-tabs")
+                                .semantics { contentDescription = "显示笔记标签栏" },
+                            shape = RoundedCornerShape(8.dp),
+                            color = FolioColors.AccentSoft,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, FolioColors.Sage.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                InkSymbol(InkIcon.Pages, Modifier.size(13.dp), FolioColors.SageText)
+                                Text("▾", fontSize = 11.sp, color = FolioColors.SageText)
+                            }
+                        }
+                    }
                     if (saveError != null) InkToolButton(InkIcon.More, stringResource(R.string.editor_save_failed_retry), { message = saveError; save() }, tag = english.getString(R.string.editor_save_failed_retry))
                 }
                 if (compactBar) Column(Modifier.fillMaxWidth().background(FolioColors.Surface)) {
@@ -2485,13 +2727,32 @@ internal fun NotebookEditor(
             }
         }, rail = {
             if (!focusMode) Row(Modifier.fillMaxHeight()) {
-                if (railOnRight) Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
-                Rail()
-                if (!railOnRight) Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                if (railOnRight) {
+                    if (showOverviewSidebar && !compactBar) {
+                        Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                        OverviewSidebarPanel(Modifier.width(264.dp))
+                    }
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                    Rail()
+                } else {
+                    Rail()
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                    if (showOverviewSidebar && !compactBar) {
+                        OverviewSidebarPanel(Modifier.width(264.dp))
+                        Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                    }
+                }
             }
         }, main = {
             WebSplit(web, Modifier.fillMaxSize(), assist::sendPage, assist::addPicture) { Row(Modifier.fillMaxSize()) {
-                if (!classroom.paired && !focusMode && !railOnRight) { Rail(); Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine)) }
+                if (!classroom.paired && !focusMode && !railOnRight) {
+                    Rail()
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                    if (showOverviewSidebar && !compactBar) {
+                        OverviewSidebarPanel(Modifier.width(264.dp))
+                        Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                    }
+                }
                 val spellingMarks = assist.marks(page)
                 Box(Modifier.weight(1f).fillMaxHeight().clipToBounds().onSizeChanged { drawingViewportWidthPx = it.width; drawingViewportHeightPx = it.height }) {
                     val fastScroll = remember { FastScrollState() }
@@ -2500,13 +2761,73 @@ internal fun NotebookEditor(
                     val penState = remember { DocumentPenState() }
                     val sharesPen = effectivePageLayout == "Scroll" && !notebook.infiniteCanvas && mode == CanvasMode.Write
                     val takeFingers = { penState.pinched = true; penState.takeFingers() }
+                    val fastScrollAtStart = fastScrollOnOuterStart(
+                        paired = classroom.paired,
+                        deskLeft = desk.left,
+                        sideDockedRight = desk.docked && !desk.left && classroom.mode == 2 && !classroom.minimized,
+                        webSplit = web.split,
+                    )
+                    val subtleFastScroll = classroom.paired || web.split || (desk.docked && classroom.mode == 2 && !classroom.minimized)
                     Box(Modifier.fillMaxSize().fastScrollDrag(fastScroll, stylusDrags = mode == CanvasMode.Pan && !laser.on,
-                        take = if (sharesPen && !laser.on) takeFingers else null)) {
+                        take = if (sharesPen && !laser.on) takeFingers else null,
+                        atStart = fastScrollAtStart, subtle = subtleFastScroll)) {
                     val documentRuler = remember { DocumentRulerState() }
+                    val latestMainPage by rememberUpdatedState(page)
+                    val latestMainLayer by rememberUpdatedState(activeLayer)
+                    val latestMainInfinite by rememberUpdatedState(notebook.infiniteCanvas)
+                    DisposableEffect(crossPaneDrag, notebook.id) {
+                        crossPaneDrag.registerPane(
+                            PaneDropTarget(
+                                paneId = MAIN_PANE_ID,
+                                boundsInWindow = PaneBounds(
+                                    coachMainOrigin.x,
+                                    coachMainOrigin.y,
+                                    coachMainOrigin.x + coachMainSize.width,
+                                    coachMainOrigin.y + coachMainSize.height,
+                                ),
+                                zOrder = 0,
+                                isInfiniteCanvas = latestMainInfinite,
+                                pageAspect = canvas?.pageShape ?: pageAspect.takeIf { it > 0f } ?: 1.6f,
+                                screenToPage = { sx, sy -> canvas?.windowToPagePoint(sx, sy) },
+                                onDrop = { event ->
+                                    val targetPage = latestMainPage
+                                    val layer = targetPage.layers.firstOrNull { it.id == latestMainLayer && it.visible && !it.locked }?.id
+                                        ?: targetPage.layers.lastOrNull { it.visible && !it.locked }?.id
+                                        ?: return@PaneDropTarget false
+                                    val targetAspect = canvas?.pageShape ?: pageAspect.takeIf { it > 0f } ?: 1.6f
+                                    val outcome = CrossPanePageDropper.applyDrop(
+                                        page = targetPage,
+                                        event = event,
+                                        targetLayerId = layer,
+                                        infiniteCanvas = latestMainInfinite,
+                                        targetPageAspect = targetAspect,
+                                    )
+                                    desk.activatePane(MAIN_PANE_ID)
+                                    applyPage(outcome.updatedPage)
+                                    if (outcome.insertedStrokeIds.isNotEmpty()) {
+                                        selectedIds = outcome.insertedStrokeIds
+                                        canvas?.post { canvas?.selectedStrokeIds = outcome.insertedStrokeIds }
+                                    }
+                                    outcome.insertedImageId?.let { id -> canvas?.post { canvas?.selectObject(id, isText = false) } }
+                                    true
+                                },
+                                onRemoveFromSource = { payload ->
+                                    applyPage(CrossPanePageDropper.removeFromPage(latestMainPage, payload))
+                                },
+                            ),
+                        )
+                        onDispose { crossPaneDrag.unregisterPane(MAIN_PANE_ID) }
+                    }
                     Box(Modifier.fillMaxSize().onGloballyPositioned {
                         coachMainOrigin = it.positionInWindow()
                         coachMainSize = it.size
                         splitTabs.paper = it
+                        crossPaneDrag.updatePaneBounds(
+                            MAIN_PANE_ID,
+                            PaneBounds(coachMainOrigin.x, coachMainOrigin.y, coachMainOrigin.x + coachMainSize.width, coachMainOrigin.y + coachMainSize.height),
+                        )
+                    }.tapShortcuts(shortcuts, MAIN_PANE_ID) {
+                        studying || reviewing || penState.blocksNavigation(android.os.SystemClock.uptimeMillis())
                     }.laserPointer(laser, fingerDrawing).documentRuler(documentRuler, rulerOn && effectivePageLayout == "Scroll", { documentZoom }, penState::blocks)) {
                         if (effectivePageLayout == "Scroll") {
                             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -2541,7 +2862,7 @@ internal fun NotebookEditor(
                                             pageHeight = pageHeight * displayedPage.heightScale * documentZoom,
                                             slot = Modifier.sheetSlot(documentPreview, baseHeightPx * displayedPage.heightScale, documentZoom),
                                             documentViewport = Triple(pageShape, documentZoom, bounded(documentPanX, documentZoom)),
-                                            penState = if (sharesPen) penState else null, documentRuler = documentRuler,
+                                            penState = if (mode !in listOf(CanvasMode.FreeZoom, CanvasMode.ZoomWindow, CanvasMode.Cover)) penState else null, documentRuler = documentRuler,
                                             swipeEnabled = if (notebook.infiniteCanvas) !fingerDrawing else singleFingerSwipe && !fingerDrawing,
                                             stackedCanvas = true, freePan = freePan, brush = selectedBrush, threshold = threshold,
                                             pressureCurve = pressureCurve, pressureCurveEnabled = pressureCurveEnabled,
@@ -2551,7 +2872,7 @@ internal fun NotebookEditor(
                                             shapeLineStyle = shapeLineStyle, fillColor = fillColor, eraserMode = eraserMode, eraserWidth = eraserWidth,
                                             eraseActiveLayerOnly = eraseActiveLayerOnly, lassoKind = lassoKind, fingerDrawing = fingerDrawing, pinchToZoom = pinchToZoom,
                                             penButtons = penButtons, onPenButton = { desk.sideActive=false; penButton(it) },
-                                            holdForShapes = holdForShapes, holds = holds, scribble = scribble, straightHighlighter = straightHighlighter, unwritten = unwritten,
+                                            holdForShapes = holdForShapes, holds = holds, scribble = scribble, scribbleEraseV2Enabled = scribbleEraseV2Enabled, crossPaneDrag = crossPaneDrag, straightHighlighter = straightHighlighter, unwritten = unwritten,
                                             spelling = if (model.id == page.id) spellingMarks else emptyList(), onSpellingTapped = assist::pick,
                                             activeLayerId = if (model.id == page.id) activeLayer else model.layers.takeIf { it.isNotEmpty() }?.let(::startLayer) ?: "ink",
                                             selectedIds = if (model.id == page.id) selectedIds else emptySet(),
@@ -2686,7 +3007,7 @@ internal fun NotebookEditor(
                                         view.layers = page.layers; view.activeLayerId = activeLayer; view.template = page.template; view.paperColor = page.paperColor
                                         view.fingerDrawing = fingerDrawing; view.pinchToZoomEnabled = pinchToZoom
                                         view.penButtons = penButtons; view.onPenButton = { desk.sideActive=false; penButton(it) }
-                                        view.holdForShapes = holdForShapes; view.holdErases = holds.erases; view.holdMillis = holds.millis; view.scribbleErases = scribble.on; view.onScribbleErased = scribble::erased; view.straightHighlighter = straightHighlighter
+                                        view.holdForShapes = holdForShapes; view.holdErases = holds.erases; view.holdMillis = holds.millis; view.scribbleErases = scribbleEraseV2Enabled; view.onScribbleErased = scribble::erased; view.straightHighlighter = straightHighlighter; view.crossPaneDragCoordinator = crossPaneDrag; view.crossPaneId = MAIN_PANE_ID
                                         view.unwritten = unwritten; view.spelling.marks = spellingMarks; view.spelling.onTap = assist::pick
                                         view.singlePageFingerSwipeEnabled = effectivePageLayout == "Single Page" && !notebook.infiniteCanvas && horizontalPageSwipe
                                         view.longPressSelectEnabled = longPressSelectEnabled && fingerDrawing
@@ -2715,7 +3036,7 @@ internal fun NotebookEditor(
                             }
                         }
                     }
-                    if (effectivePageLayout == "Scroll" && !notebook.infiniteCanvas) FastScrollHandle(fastScroll, pageListState, Modifier.padding(vertical = 8.dp), onDragging = { fastScrolling = it })
+                    if (effectivePageLayout == "Scroll" && !notebook.infiniteCanvas) FastScrollHandle(fastScroll, pageListState, Modifier.padding(vertical = 8.dp), onDragging = { fastScrolling = it }, atStart = fastScrollAtStart, subtle = subtleFastScroll)
                     if (beautify && selectedIds.isEmpty() && !laser.on) LiveBeautify(page, beautifyHandled,
                         editable = { editableLayer(it.layerId) }, writing = { canvas?.writing == true }, tallest = { canvas?.tallestLetter ?: tallestLetter(0f, 1f) },
                         replace = { strokes, text, replacing ->
@@ -2889,30 +3210,7 @@ internal fun NotebookEditor(
                             }
                         }
                     }
-                    if (focusMode) {
-                        NoteToolbox(brushState.options, selectedBrush, { brush -> laser.on = false; selectedBrush = brush; mode = CanvasMode.Write; selectedIds = emptySet() },
-                            onExit = { focusMode = false }, canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty(),
-                            onAction = { tool -> when (tool) {
-                                "Undo" -> undo(); "Redo" -> redo()
-                                "Eraser" -> { laser.on = false; if (selectedBrush.eraser) sheet = "eraser" else selectEraser() }
-                                // Same as the side rail: Lasso opens its options on a second tap, Shapes switches to drawing shapes.
-                                "Lasso" -> { canvas?.flushInput(); laser.on = false; if (mode == CanvasMode.Lasso) sheet = "lasso" else { mode = CanvasMode.Lasso; selectedIds = emptySet() } }
-                                "Shapes" -> { canvas?.flushInput(); laser.on = false; mode = CanvasMode.Shape; if (selectedBrush.eraser) selectedBrush = previousPen; selectedIds = emptySet(); sheet = "shapes" }
-                                "Page +" -> addPage()
-                                "Sticky" -> addStickyNote()
-                                "Ruler" -> { canvas?.flushInput(); rulerOn = !rulerOn }
-                                "Pages" -> { if (notebook.infiniteCanvas) sheet = "pins" else { focusMode = false; showPages = true } }
-                                else -> openToolPanel(when (tool) { "Templates" -> "templates"; "Share" -> "share & export"; else -> tool.lowercase(Locale.ROOT) })
-                            } }, onRestoreBrushes = brushState::restore,
-                            brushSettings = { BrushSettings(selectedBrush, brushState.options, ::updateBrush, ::addBrush, ::deleteBrush, ::pickPageColor) },
-                            widthMillimetres = { it.width },
-                            laserOn = laser.on,
-                            laserButton = {
-                                LaserButton(laser, { canvas?.flushInput(); sheet = null; showBrush = false }) { onClick ->
-                                    InkToolButton(InkIcon.Laser, stringResource(R.string.tools_laser), onClick, selected = laser.on, tag = "Laser pointer")
-                                }
-                            })
-                    }
+                    // True immersive fullscreen (#13): hide all chrome & floating toolbars; corner exit badge sits at root Box.
                     if (recording) Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 420.dp).fillMaxWidth(),
                         color = FolioColors.Surface, shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp,
                         border = androidx.compose.foundation.BorderStroke(1.dp, ChromeLine)) {
@@ -2975,16 +3273,17 @@ internal fun NotebookEditor(
                             modifier = Modifier.align(Alignment.TopCenter).padding(12.dp))
                     }
                     if (!coach.activeSide) {
-                        val scrollTick = if (coach.open && effectivePageLayout == "Scroll") {
-                            pageListState.firstVisibleItemIndex * 10000 + pageListState.firstVisibleItemScrollOffset
-                        } else 0
                         InkCoachOverlayLayer(
                             coach = coach,
                             view = canvas,
                             overlayOrigin = coachMainOrigin,
                             containerSize = coachMainSize,
                             page = page,
-                            scrollTick = scrollTick,
+                            scrollTick = {
+                                if (effectivePageLayout == "Scroll")
+                                    pageListState.firstVisibleItemIndex * 10000 + pageListState.firstVisibleItemScrollOffset
+                                else 0
+                            },
                             onOverflowChanged = { coachOverflowSteps = it },
                         )
                         InkCoachSelectionOverlay(coach, page, canvas, coachMainOrigin, scope)
@@ -3151,17 +3450,55 @@ internal fun NotebookEditor(
                         modifier = coachCapsuleModifier,
                     )
                     if (!classroom.desk.captureSide) QuestionCapture(classroom,notebook.pages,page,canvas,questionViews,effectivePageLayout=="Scroll")
+                    if (showOverviewSidebar && compactBar && !focusMode) {
+                        Surface(
+                            modifier = Modifier
+                                .align(if (railOnRight) Alignment.CenterEnd else Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .width(minOf(264.dp, (available * 0.72f).coerceAtLeast(220.dp)))
+                                .zIndex(10f),
+                            shadowElevation = 6.dp,
+                            color = FolioColors.Surface,
+                        ) {
+                            OverviewSidebarPanel(Modifier.fillMaxSize())
+                        }
+                    }
                 }
-                if (!classroom.paired && !focusMode && railOnRight) { Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine)); Rail() }
+                if (!classroom.paired && !focusMode && railOnRight) {
+                    if (showOverviewSidebar && !compactBar) {
+                        Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                        OverviewSidebarPanel(Modifier.width(264.dp))
+                    }
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(ChromeLine))
+                    Rail()
+                }
             } }
+        }, extraPane = { pane ->
+            DockedExtraPanePaper(
+                panel = classroom,
+                pane = pane,
+                repo = repository,
+                rain = rainRoom,
+                history = tabHistory,
+                reading = deskReading,
+                laser = laser,
+                fingerDrawing = fingerDrawing,
+                configure = ::configureSecond,
+                coach = coach,
+                onCoachOverflow = { coachOverflowSteps = it },
+                onSideOverlayOrigin = { coachSideOrigin = it },
+                onClosePane = { splitTabs.request = TabRequest.ClosePane(pane.paneId) },
+                crossPaneDrag = crossPaneDrag,
+                shortcuts = shortcuts,
+            )
         }, study = {
             StudyWorkspace(classroom, repository, notebook.id, page.id,
-                DeskReading(portraitAspect, notebookFit(pageFit.fit, true), pageLayout == "Scroll", freePanSetting,
-                    singleFingerSwipe, horizontalPageSwipe, pinchToZoom, mode, rulerOn, seamlessReading, showPaperMap),
-                laser, fingerDrawing, tabActions, ::configureSecond, { target ->
+                deskReading,
+                laser, fingerDrawing, tabActions, rainRoom, ::configureSecond, { target ->
                 canvas?.flushInput()
                 latestNotebook.pages.indexOfFirst { it.id == target }.takeIf { it >= 0 }?.let { pageIndex = it }
-            }, coach = coach, onCoachOverflow = { coachOverflowSteps = it }, onSideOverlayOrigin = { coachSideOrigin = it }) { addition ->
+            }, coach = coach, onCoachOverflow = { coachOverflowSteps = it }, onSideOverlayOrigin = { coachSideOrigin = it },
+                crossPaneDrag = crossPaneDrag, shortcuts = shortcuts) { addition ->
                     if (page.id != addition.pageId || !requireEditableLayer()) return@StudyWorkspace
                     canvas?.flushInput()
                     val box = placeBlock(.70f, addition.aspect)
@@ -3292,9 +3629,34 @@ internal fun NotebookEditor(
             }
         }
         TabSplitPreview(splitTabs)
-        androidx.activity.compose.BackHandler(classroom.capture!=null || coach.selecting != null){
-            if (coach.selecting != null) { coach.selecting = null; coach.pendingAction = null }
-            else classroom.capture=null
+        // #10 Floating infinite scratchpad window layered cleanly above single/multi-pane workspace.
+        FloatingScratchpadOverlay(
+            state = floatingScratchpad,
+            brush = selectedBrush,
+            fingerDrawing = fingerDrawing,
+            pinchToZoom = pinchToZoom,
+            pressureCurve = pressureCurve,
+            pressureCurveEnabled = pressureCurveEnabled,
+            velocityCurve = velocityCurve,
+            velocityCurveEnabled = velocityCurveEnabled,
+            tiltCurve = tiltCurve,
+            tiltCurveEnabled = tiltCurveEnabled,
+            holdForShapes = holdForShapes,
+            holds = holds,
+            straightHighlighter = straightHighlighter,
+        )
+        // #13 True immersive fullscreen exit pill (Back button also immediately restores chrome).
+        ImmersiveFullscreenExitBadge(
+            visible = focusMode,
+            onExit = { focusMode = false },
+            modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding(),
+        )
+        androidx.activity.compose.BackHandler(focusMode || classroom.capture != null || coach.selecting != null) {
+            when {
+                coach.selecting != null -> { coach.selecting = null; coach.pendingAction = null }
+                classroom.capture != null -> classroom.capture = null
+                focusMode -> focusMode = false
+            }
         }
         busy?.let { label ->
             Box(Modifier.fillMaxSize().background(FolioColors.Surface.copy(alpha = .87f)).clickable(enabled = true) {}, contentAlignment = Alignment.Center) {
@@ -3338,6 +3700,15 @@ internal fun NotebookEditor(
                 true
             },
         )
+        if (space == null && sheet == null && !studying && !reviewing && coach.selecting == null) {
+            val side = desk.target
+            val selected = if (side != null) side.objectId else selectedObjectId
+            StickerControls(activeCanvas(), activeCoachPage(), selected) { image ->
+                fun update(p: NotebookPage) = p.copy(images = p.images.map { if (it.id == image.id) image else it })
+                if (side == null) applyPage(update(page)) else side.applyPage(::update)
+            }
+        }
+        CrossPaneDragOverlay(coordinator = crossPaneDrag)
         space?.let { session ->
             val side = session.side
             SpaceOverlay(session, current = {
@@ -3395,6 +3766,8 @@ private fun NotebookPageCanvas(
     holdForShapes: Boolean,
     holds: HoldGestures,
     scribble: ScribbleErase,
+    scribbleEraseV2Enabled: Boolean,
+    crossPaneDrag: CrossPaneDragCoordinator,
     straightHighlighter: Boolean,
     unwritten: Set<String>,
     spelling: List<SpellingMark>,
@@ -3466,7 +3839,8 @@ private fun NotebookPageCanvas(
                 view.layers = model.layers; view.activeLayerId = activeLayerId; view.template = model.template; view.paperColor = model.paperColor
                 view.fingerDrawing = fingerDrawing; view.pinchToZoomEnabled = pinchToZoom; view.singleFingerVerticalSwipe = swipeEnabled
                 view.penButtons = penButtons; view.onPenButton = onPenButton
-                view.holdForShapes = holdForShapes; view.holdErases = holds.erases; view.holdMillis = holds.millis; view.scribbleErases = scribble.on; view.onScribbleErased = scribble::erased; view.straightHighlighter = straightHighlighter; view.unwritten = unwritten
+                view.holdForShapes = holdForShapes; view.holdErases = holds.erases; view.holdMillis = holds.millis; view.scribbleErases = scribbleEraseV2Enabled; view.onScribbleErased = scribble::erased; view.straightHighlighter = straightHighlighter; view.unwritten = unwritten
+            view.crossPaneDragCoordinator = crossPaneDrag; view.crossPaneId = MAIN_PANE_ID
                 view.spelling.marks = spelling; view.spelling.onTap = onSpellingTapped
                 view.twoFingerVerticalScroll = stackedCanvas
                 view.singlePageFingerSwipeEnabled = pageSwipeEnabled; view.onHorizontalFingerSwipe = onHorizontalFingerSwipe
@@ -3743,6 +4117,7 @@ private fun toolbarToolLabel(tool: String): String = when (tool) {
     "Insert" -> stringResource(R.string.editor_rail_insert)
     "Web" -> stringResource(R.string.web_tool)
     "Page +" -> stringResource(R.string.editor_rail_page_add)
+    "SavePage" -> "存本页"
     "Share" -> stringResource(R.string.editor_rail_share)
     else -> tool
 }

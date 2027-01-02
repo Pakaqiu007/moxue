@@ -389,9 +389,25 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     var drawingTapToggles = false
     var onError: (String) -> Unit = {}
     var annotations: List<ReaderAnnotation> = emptyList()
-    /** [stroke] is set for notebook-brush ink and drawn by [NotebookRenderer]; legacy ink keeps the polyline. */
-    private data class Projection(val annotation: ReaderAnnotation, val groups: List<List<PointF>>, val inkWidth: Float, val stroke: InkStroke? = null)
+    /** [stroke] is set for notebook-brush ink and drawn by [NotebookRenderer]; legacy ink keeps prebuilt normalized paths. */
+    private data class Projection(
+        val annotation: ReaderAnnotation,
+        val groups: List<List<PointF>>,
+        val inkWidth: Float,
+        val stroke: InkStroke? = null,
+        val underlineStyle: String = "solid",
+        val inkPaths: List<Path> = emptyList(),
+        val highlightRects: List<RectF> = emptyList(),
+    )
     private var projections: List<Projection> = emptyList()
+    /** Retained paper-space drawing commands for committed ink & highlights (API 29+ HW canvas), invariant to pan and zoom. */
+    private var stableMarksNode: Any? = null
+    private var stableMarksFor: List<Projection>? = null
+    private var stableMarksAspect = 0f
+    private var stableMarksHideSelection = false
+    private val dashedUnderlineEffect by lazy { DashPathEffect(floatArrayOf(dp(5f), dp(3f)), 0f) }
+    private var wavyUnderlineWidth = -1f
+    private val wavyUnderlinePaths = HashMap<String, Path>()
     /**
      * A finished stroke stays on screen from the moment the pen lifts until its saved copy has been projected, so the
      * ink never disappears and reappears (the "re-render" flash) while it is written to the database.
@@ -487,6 +503,10 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     private var documentBaseHeight = 0f
     /** (zoom, horizontal pan, vertical shift in px: negative moves the content up) while a pinch runs. */
     var onDocumentZoom: (Float, Float, Float) -> Unit = { _, _, _ -> }
+    fun settlePan(left: Float) {
+        applyDocumentViewport(zoom, left - width * (1f - zoom) * .5f, documentBaseHeight)
+    }
+
     /** Applies the book's shared zoom and horizontal pan; [baseHeight] is this page's height at 100 %. */
     fun applyDocumentViewport(zoom: Float, x: Float, baseHeight: Float) {
         if (zoom == this.zoom && x == panX && baseHeight == documentBaseHeight && panY == 0f) return
@@ -588,11 +608,24 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     private var gestureToolOverride: String? = null
     private var navigating = false
     private val pinchSpan = PinchSpan()
-    private val paperFling by lazy { PaperFling(this, move = { dx, dy ->
-        val oldX = panX; val oldY = panY
-        panX += dx; panY += dy
-        clampPan(); invalidate()
-        panX != oldX || panY != oldY
+    private val pinchOriginX = PinchOrigin()
+    private val pinchOriginY = PinchOrigin()
+
+    /** Shared pan is relative to centre. Crop and reader insets reduce the real reach. */
+    internal fun horizontalReach(at: Float): Float {
+        val fitHeight = documentBaseHeight.takeIf { documentZoom && it > 0f } ?: height.toFloat()
+        val visible = pdfVisibleWidth(width.toFloat(), fitHeight, 24f + dp(displayMargin), aspect,
+            crop.width(), crop.height(), fitWidth, at)
+        return ((visible - width) * .5f).coerceAtLeast(0f)
+    }
+    private val paperFling by lazy { PaperFling(this, move = { motion ->
+        val x = panX + motion.dx
+        val y = panY + motion.dy
+        panX = x
+        panY = y
+        clampPan()
+        motion.clipped(panX != x, panY != y)
+        invalidate()
     }, settled = { invalidate() }) }
     private var twoFingerX = 0f
     private var twoFingerY = 0f
@@ -728,14 +761,18 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
         val span = hypot(event.getX(a) - event.getX(b), event.getY(a) - event.getY(b))
         if (event.actionMasked == MotionEvent.ACTION_MOVE) {
             val target = if (count == 2 && gestures.pinch) pinchSpan.zoom(span,
-                ViewConfiguration.get(context).scaledTouchSlop.toFloat(), 1f, 4f) else null
+                ViewConfiguration.get(context).scaledTouchSlop.toFloat(), 1f, 4f, x, y) else null
             val ratio = (target ?: zoom) / zoom
-            panX = projectAxis(panX, twoFingerX, if (gestures.slide) x else twoFingerX, ratio)
-            panY = projectAxis(panY, twoFingerY, if (gestures.slide) y else twoFingerY, ratio)
+            panX = pinchOriginX.project(panX, twoFingerX, if (gestures.slide) x else twoFingerX, ratio)
+            panY = pinchOriginY.project(panY, twoFingerY, if (gestures.slide) y else twoFingerY, ratio)
             if (target != null) zoom = target
             clampPan()
             invalidate()
-        } else if (count == 2) pinchSpan.reset(span, zoom)
+        } else {
+            pinchOriginX.reset()
+            pinchOriginY.reset()
+            if (count == 2) pinchSpan.reset(span, zoom, x, y)
+        }
         twoFingerX = x
         twoFingerY = y
     }
@@ -845,11 +882,30 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                         val json = JSONObject(record.anchor); val groups = placed[at]
                         val brushStroke = if (record.kind == AnnotationKind.INK && ReaderInk.isBrush(json)) ReaderInk.toInkStroke(record.id, json, record.color, groups.firstOrNull().orEmpty(), ratio) else null
                         brushStroke?.let { ink.prepare(it) }
-                        record to Projection(record, groups, ReaderInk.normalizedWidth(json), brushStroke)
+                        val underlineStyle = if (record.kind == AnnotationKind.UNDERLINE) json.optString("underlineStyle", "solid") else "solid"
+                        val inkPaths = if (record.kind == AnnotationKind.INK && brushStroke == null) groups.mapNotNull { points ->
+                            if (points.isEmpty()) null else Path().apply {
+                                points.forEachIndexed { i, p ->
+                                    val x = p.x
+                                    val y = p.y / ratio
+                                    if (i == 0) moveTo(x, y) else lineTo(x, y)
+                                }
+                            }
+                        } else emptyList()
+                        val highlightRects = if (record.kind == AnnotationKind.HIGHLIGHT || record.kind == AnnotationKind.UNDERLINE) {
+                            groups.mapNotNull { points ->
+                                if (points.size < 2) null else RectF(
+                                    min(points[0].x, points[1].x), min(points[0].y, points[1].y),
+                                    max(points[0].x, points[1].x), max(points[0].y, points[1].y),
+                                )
+                            }
+                        } else emptyList()
+                        record to Projection(record, groups, ReaderInk.normalizedWidth(json), brushStroke, underlineStyle, inkPaths, highlightRects)
                     }.toMap()
                     records.associateWith { known[it] ?: fresh.getValue(it) }
                 }
                 projectionCache = next; projections = records.map { next.getValue(it) }
+                wavyUnderlinePaths.clear(); wavyUnderlineWidth = -1f
                 pendingInk.removeAll { pending -> pending.anchor?.let { saved -> records.any { it.anchor == saved } } == true }
                 invalidate() }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -878,43 +934,121 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
         marksLayer = layer; marksLayerFor = projections; marksLayerBounds.set(b); marksLayerArea.set(visible)
         return layer
     }
-    private fun drawMark(canvas: Canvas, projection: Projection, b: RectF) {
-        val (annotation, groups, inkWidth, brushStroke) = projection
+    private fun drawMark(canvas: Canvas, projection: Projection, b: RectF, underlinesOnly: Boolean = false) {
+        val (annotation, groups, inkWidth, brushStroke, underlineStyle, inkPaths, highlightRects) = projection
         if (annotation.id == "selection" && (selecting || draggingHandle >= 0)) return
+        if (underlinesOnly && annotation.kind != AnnotationKind.UNDERLINE) return
         paint.color = annotation.color
         if (brushStroke != null) {
             val inkClip = canvas.save(); canvas.translate(b.left, b.top)
             NotebookRenderer.drawStroke(canvas, brushStroke, b.width(), ReaderInk.strokeHeight(b.width()), ink)
             canvas.restoreToCount(inkClip)
-        } else if (annotation.kind == AnnotationKind.INK) groups.forEach { points ->
-            drawPath.rewind()
-            points.forEachIndexed { i, p -> val x=b.left+p.x*b.width();val y=b.top+p.y*b.height();if(i==0)drawPath.moveTo(x,y)else drawPath.lineTo(x,y) }
+        } else if (annotation.kind == AnnotationKind.INK) {
             paint.style = Paint.Style.STROKE; paint.strokeCap = Paint.Cap.ROUND; paint.strokeJoin = Paint.Join.ROUND
-            paint.strokeWidth = inkWidth * b.width(); canvas.drawPath(drawPath, paint); paint.style = Paint.Style.FILL
-        } else if (annotation.kind == AnnotationKind.HIGHLIGHT || annotation.kind == AnnotationKind.UNDERLINE) groups.forEach { points ->
-            val a=points[0];val z=points[1]
-            annotationBounds.set(b.left+min(a.x,z.x)*b.width(), b.top+min(a.y,z.y)*b.height(), b.left+max(a.x,z.x)*b.width(), b.top+max(a.y,z.y)*b.height())
-            if (annotation.kind == AnnotationKind.UNDERLINE) {
-                paint.strokeWidth = dp(2f)
-                when (JSONObject(annotation.anchor).optString("underlineStyle", "solid")) {
-                    "wavy" -> {
-                        drawPath.rewind(); drawPath.moveTo(annotationBounds.left, annotationBounds.bottom)
-                        var x = annotationBounds.left
-                        while (x < annotationBounds.right) {
-                            val next = min(x + dp(2f), annotationBounds.right)
-                            drawPath.lineTo(next, annotationBounds.bottom + sin((next - annotationBounds.left) / dp(8f) * (2 * PI)).toFloat() * dp(2f))
-                            x = next
-                        }
-                        paint.style = Paint.Style.STROKE; canvas.drawPath(drawPath, paint); paint.style = Paint.Style.FILL
-                    }
-                    else -> {
-                        if (JSONObject(annotation.anchor).optString("underlineStyle") == "dashed") paint.pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(3f)), 0f)
-                        canvas.drawLine(annotationBounds.left,annotationBounds.bottom,annotationBounds.right,annotationBounds.bottom,paint)
-                        paint.pathEffect = null
-                    }
+            if (inkPaths.isNotEmpty() && aspect > 0f) {
+                val inkClip = canvas.save()
+                canvas.translate(b.left, b.top)
+                canvas.scale(b.width(), b.width())
+                paint.strokeWidth = inkWidth
+                for (path in inkPaths) canvas.drawPath(path, paint)
+                canvas.restoreToCount(inkClip)
+            } else {
+                groups.forEach { points ->
+                    drawPath.rewind()
+                    points.forEachIndexed { i, p -> val x = b.left + p.x * b.width(); val y = b.top + p.y * b.height(); if (i == 0) drawPath.moveTo(x, y) else drawPath.lineTo(x, y) }
+                    paint.strokeWidth = inkWidth * b.width(); canvas.drawPath(drawPath, paint)
                 }
             }
-            else { paint.alpha = 90; canvas.drawRect(annotationBounds, paint); paint.alpha = 255 }
+            paint.style = Paint.Style.FILL
+        } else if (annotation.kind == AnnotationKind.HIGHLIGHT || annotation.kind == AnnotationKind.UNDERLINE) {
+            val rects = if (highlightRects.isNotEmpty()) highlightRects else groups.mapNotNull { pts ->
+                if (pts.size < 2) null else RectF(min(pts[0].x, pts[1].x), min(pts[0].y, pts[1].y), max(pts[0].x, pts[1].x), max(pts[0].y, pts[1].y))
+            }
+            if (annotation.kind == AnnotationKind.UNDERLINE) {
+                paint.strokeWidth = dp(2f)
+                if (underlineStyle == "wavy") {
+                    if (wavyUnderlineWidth != b.width()) {
+                        wavyUnderlinePaths.clear()
+                        wavyUnderlineWidth = b.width()
+                    }
+                    val cached = wavyUnderlinePaths.getOrPut(annotation.id) {
+                        Path().apply {
+                            val step = dp(2f)
+                            val waveLen = dp(8f)
+                            val amp = dp(2f)
+                            for (r in rects) {
+                                val left = r.left * b.width()
+                                val right = r.right * b.width()
+                                val bottom = r.bottom * b.height()
+                                moveTo(left, bottom)
+                                var x = left
+                                while (x < right) {
+                                    val next = min(x + step, right)
+                                    lineTo(next, bottom + sin((next - left) / waveLen * (2 * PI)).toFloat() * amp)
+                                    x = next
+                                }
+                            }
+                        }
+                    }
+                    val save = canvas.save()
+                    canvas.translate(b.left, b.top)
+                    paint.style = Paint.Style.STROKE; canvas.drawPath(cached, paint); paint.style = Paint.Style.FILL
+                    canvas.restoreToCount(save)
+                } else {
+                    if (underlineStyle == "dashed") paint.pathEffect = dashedUnderlineEffect
+                    for (r in rects) {
+                        val y = b.top + r.bottom * b.height()
+                        canvas.drawLine(b.left + r.left * b.width(), y, b.left + r.right * b.width(), y, paint)
+                    }
+                    paint.pathEffect = null
+                }
+            } else {
+                paint.alpha = 90
+                for (r in rects) {
+                    annotationBounds.set(b.left + r.left * b.width(), b.top + r.top * b.height(), b.left + r.right * b.width(), b.top + r.bottom * b.height())
+                    canvas.drawRect(annotationBounds, paint)
+                }
+                paint.alpha = 255
+            }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private fun drawCommittedMarksHardware(canvas: Canvas, b: RectF) {
+        val hideSelection = selecting || draggingHandle >= 0
+        val refW = 1000f
+        val safeAspect = aspect.coerceAtLeast(0.05f)
+        val refH = refW / safeAspect
+        var node = stableMarksNode as? android.graphics.RenderNode
+        if (node == null || !node.hasDisplayList() || stableMarksFor !== projections ||
+            stableMarksAspect != safeAspect || stableMarksHideSelection != hideSelection) {
+            node?.discardDisplayList()
+            node = android.graphics.RenderNode("PdfStableMarks")
+            val w = kotlin.math.ceil(refW.toDouble()).toInt().coerceAtLeast(1)
+            val h = kotlin.math.ceil(refH.toDouble()).toInt().coerceAtLeast(1)
+            node.setPosition(0, 0, w, h)
+            val recording = node.beginRecording(w, h)
+            try {
+                val refBounds = RectF(0f, 0f, refW, refH)
+                for (projection in projections) {
+                    if (projection.annotation.kind != AnnotationKind.UNDERLINE) drawMark(recording, projection, refBounds)
+                }
+            } finally {
+                node.endRecording()
+            }
+            stableMarksNode = node
+            stableMarksFor = projections
+            stableMarksAspect = safeAspect
+            stableMarksHideSelection = hideSelection
+        }
+        val save = canvas.save()
+        canvas.translate(b.left, b.top)
+        canvas.scale(b.width() / refW, b.height() / refH)
+        canvas.drawRenderNode(node)
+        canvas.restoreToCount(save)
+        // Underlines keep crisp screen-dp stroke width and cached wavy geometry.
+        for (projection in projections) {
+            if (projection.annotation.kind == AnnotationKind.UNDERLINE) drawMark(canvas, projection, b, underlinesOnly = true)
         }
     }
     override fun onDraw(canvas: Canvas) {
@@ -953,9 +1087,11 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
         }
         // Marks wait for the page image, so they never show on a blank page ahead of it. While a stroke is written they
         // come from one cached image, so each pen move costs the same however many marks the page holds.
-        if (bitmap != null) {
+        if (bitmap != null && projections.isNotEmpty()) {
             val layer = if (stroke.isNotEmpty()) marksLayer(b) else null
-            if (layer != null) canvas.drawBitmap(layer, marksLayerArea.left.toFloat(), marksLayerArea.top.toFloat(), null) else projections.forEach { drawMark(canvas, it, b) }
+            if (layer != null) canvas.drawBitmap(layer, marksLayerArea.left.toFloat(), marksLayerArea.top.toFloat(), null)
+            else if (android.os.Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated) drawCommittedMarksHardware(canvas, b)
+            else projections.forEach { drawMark(canvas, it, b) }
         }
         pendingInk.forEach { drawMark(canvas, it.projection, b) }
         if (selecting || draggingHandle >= 0) {
@@ -1112,6 +1248,7 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!documentZoom) paperFling.sample(event)
         // With finger writing off, a finger in a pen or eraser tool scrolls and zooms like reading ("Pan"), never inks or selects.
         if (event.actionMasked == MotionEvent.ACTION_DOWN) gestureToolOverride =
             if (!fingerDrawing && (tool == "Pen" || tool == "Eraser") && !FingerDrawing.isPen(event, 0)) "Pan" else null
@@ -1143,7 +1280,6 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
             val bottomControls = dp(ReaderChromeBands.BOTTOM_DP)
             if (event.y < topControls || event.y > height - bottomControls) return false
         }
-        if (!documentZoom) paperFling.sample(event)
         if (navigating && event.actionMasked != MotionEvent.ACTION_POINTER_DOWN) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP -> navigatePage(event)
@@ -1290,7 +1426,8 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                         }
                     }
                 }
-                if (!documentZoom && gestures.slide && !isTap && drawing && (tool == "Read" || tool == "Pan") && zoom > 1.01f)
+                if (!documentZoom && gestures.slide && !isTap && drawing && (tool == "Read" || tool == "Pan") &&
+                    (zoom > 1.01f || (fitWidth && bounds().height() * crop.height() > height)))
                     paperFling.release(event.eventTime)
                 if (gestures.slide && !pageTapHandled && drawing && (tool == "Read" || tool == "Pan") && !scrolling && zoom <= 1.01f) {
                     val threshold = max(dp(48f), width * .12f)
@@ -1337,5 +1474,8 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
         if (!scope.isActive) { scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate); scheduleRender(); updateProjections() }
     }
     override fun onDetachedFromWindow() { if (!documentZoom) paperFling.stop(); documentPreview?.detach(this); navigating = false; removeCallbacks(longPress); fingerGesture?.recycle(); fingerGesture = null; penInContact = false; penState.fingers -= this; if (penState.contact === this) penState.contact = null; fingerBlocked = false; scope.cancel(); bitmap = null; clearStroke(); ink.release()
-        projectionCache = emptyMap(); marksLayer?.recycle(); marksLayer = null; marksLayerFor = null; super.onDetachedFromWindow() }
+        projectionCache = emptyMap(); marksLayer?.recycle(); marksLayer = null; marksLayerFor = null
+        if (android.os.Build.VERSION.SDK_INT >= 29) (stableMarksNode as? android.graphics.RenderNode)?.discardDisplayList()
+        stableMarksNode = null; stableMarksFor = null; wavyUnderlinePaths.clear(); wavyUnderlineWidth = -1f
+        super.onDetachedFromWindow() }
 }

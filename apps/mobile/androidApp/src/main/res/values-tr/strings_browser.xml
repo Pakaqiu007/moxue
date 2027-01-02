@@ -15,18 +15,18 @@
     <string name="web_open_in_browser">Tarayıcında aç</string>
     <string name="web_search_with">Arama motoru</string>
     <string name="web_clear">Tarama verilerini temizle</string>
-    <string name="web_clear_detail">Web sitelerinin Folio’nun mini tarayıcısında tuttuğu çerezleri, oturumları, geçmişi ve dosyaları siler. Notların ve canlı panoların olduğu gibi kalır.</string>
+    <string name="web_clear_detail">Web sitelerinin Moxue’nun mini tarayıcısında tuttuğu çerezleri, oturumları, geçmişi ve dosyaları siler. Notların ve canlı panoların olduğu gibi kalır.</string>
     <string name="web_clear_confirm">Temizle</string>
     <string name="web_cleared">Tarama verileri temizlendi</string>
     <string name="web_start">Bir şey ara</string>
     <string name="web_start_detail">Sayfalar burada, notunun yanında açılır. Nota eklemek için sayfadaki sözcükleri seç ya da eklemek istediğin resme basılı tut.</string>
-    <string name="web_missing">Bu cihazda Android System WebView yok ya da güncelleniyor. Folio’nun web sayfalarını göstermesi için gerekli.</string>
+    <string name="web_missing">Bu cihazda Android System WebView yok ya da güncelleniyor. Moxue’nun web sayfalarını göstermesi için gerekli.</string>
     <string name="web_problem">Sayfa açılmadı</string>
     <string name="web_problem_detail">Adresi ve internet bağlantını kontrol et.</string>
-    <string name="web_problem_secure">Bu sitenin güvenli bağlantısı (https) yok, bu yüzden Folio açmıyor. Tarayıcında açabilirsin.</string>
-    <string name="web_link_refused">Folio bu tür bağlantıları açmaz</string>
+    <string name="web_problem_secure">Bu sitenin güvenli bağlantısı (https) yok, bu yüzden Moxue açmıyor. Tarayıcında açabilirsin.</string>
+    <string name="web_link_refused">Moxue bu tür bağlantıları açmaz</string>
     <string name="web_no_downloads">Burada dosya indirilemez. İndirmek için sayfayı tarayıcında aç.</string>
-    <string name="web_no_permissions">Web siteleri Folio’da kamerayı veya mikrofonu kullanamaz</string>
+    <string name="web_no_permissions">Web siteleri Moxue’da kamerayı veya mikrofonu kullanamaz</string>
     <string name="web_no_app">Bu cihazdaki hiçbir uygulama bunu açamıyor</string>
     <string name="web_gone">Sayfa durdu ve yeniden açıldı</string>
     <string name="web_outside_title">Başka bir uygulamada açılsın mı?</string>
@@ -37,7 +37,7 @@
     <string name="web_text_added">Metin nota eklendi</string>
     <string name="web_text_cut">Sayfaya sığan kısım eklendi. Kalanı için daha kısa bir bölüm seç.</string>
     <string name="web_picture_title">Bu resim nota eklensin mi?</string>
-    <string name="web_picture_detail">Folio resmi indirir ve sayfanın ortasına koyar.</string>
+    <string name="web_picture_detail">Moxue resmi indirir ve sayfanın ortasına koyar.</string>
     <string name="web_picture_add">Resmi ekle</string>
     <string name="web_picture_adding">Resim ekleniyor…</string>
     <string name="web_picture_failed">Resim eklenemedi</string>
@@ -52,6 +52,6 @@
     <string name="web_loading">%1$s yükleniyor…</string>
     <string name="web_says">%1$s diyor ki</string>
     <string name="web_says_stop">Mesajları durdur</string>
-    <string name="web_problem_certificate">Bu site kimliğini kanıtlayamıyor: güvenlik sertifikası geçerli değil. Birisi onun yerine geçiyor olabilir, bu yüzden Folio siteyi açmıyor.</string>
-    <string name="web_problem_stopped">Sayfa sürekli duruyor ya da ekranı bırakmıyordu, bu yüzden Folio onu kapattı.</string>
+    <string name="web_problem_certificate">Bu site kimliğini kanıtlayamıyor: güvenlik sertifikası geçerli değil. Birisi onun yerine geçiyor olabilir, bu yüzden Moxue siteyi açmıyor.</string>
+    <string name="web_problem_stopped">Sayfa sürekli duruyor ya da ekranı bırakmıyordu, bu yüzden Moxue onu kapattı.</string>
 </resources>

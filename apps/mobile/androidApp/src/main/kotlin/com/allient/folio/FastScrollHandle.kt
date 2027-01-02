@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import android.os.SystemClock
 import kotlinx.coroutines.flow.drop
 import kotlin.math.roundToInt
 
@@ -60,7 +60,11 @@ internal object FastScrollMetrics {
     val touchHeight = 80.dp
     val thumbWidth = 28.dp
     val thumbHeight = 56.dp
-    /** A touch this close to the right edge brings the handle up even if the list is still. */
+    /** Slimmer outer-edge thumb used in dual-pane / split modes so it never competes with the seam. */
+    val subtleThumbWidth = 6.dp
+    val subtleActiveThumbWidth = 10.dp
+    val subtleThumbHeight = 44.dp
+    /** A touch this close to the edge brings the handle up even if the list is still. */
     val edgeStrip = 36.dp
     /** How long it stays after the list stopped: long enough to grab it, short enough that it is not on screen while reading. */
     const val DEFAULT_IDLE_MILLIS = 1500L
@@ -69,6 +73,18 @@ internal object FastScrollMetrics {
     /** The brand ink: it stands out on white and on dark pages alike, which a theme colour cannot promise. */
     val thumbColor = FolioColors.ScrollHandle
 }
+
+/**
+ * Keeps the fast-scroll handle on the outer edge of the main pane so it never lands on an inner split seam.
+ * When the main pane sits on the start side of a split (dual-pane with side on end, docked AI on end, or web split),
+ * the handle moves to the outer start edge; when swapped to the end side or in single-pane mode, it stays on the end edge.
+ */
+internal fun fastScrollOnOuterStart(
+    paired: Boolean,
+    deskLeft: Boolean,
+    sideDockedRight: Boolean,
+    webSplit: Boolean,
+): Boolean = (paired && !deskLeft) || sideDockedRight || webSplit
 
 /** First item on screen, how far into it, and how many items fit. */
 private data class ScrollPlace(val first: Int, val within: Float, val visible: Float, val total: Int, val scrollable: Boolean, val moving: Boolean = false)
@@ -108,10 +124,15 @@ internal fun Modifier.fastScrollDrag(
     state: FastScrollState, stylusDrags: Boolean = true, blocked: (time: Long) -> Boolean = { false },
     /** With pages that must still get a pen landing beside this finger: takes it from them without consuming it. */
     take: (() -> Unit)? = null,
+    atStart: Boolean = false,
+    subtle: Boolean = false,
 ): Modifier = composed {
     val currentTake by rememberUpdatedState(take)
     val currentStylus by rememberUpdatedState(stylusDrags)
     val currentBlocked by rememberUpdatedState(blocked)
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val currentPhysicalStart by rememberUpdatedState(atStart != isRtl)
+    val currentSubtle by rememberUpdatedState(subtle)
     onGloballyPositioned { state.container = it }.pointerInput(state) {
         var penDown = false
         fun isPen(change: PointerInputChange) = change.type == PointerType.Stylus || change.type == PointerType.Eraser
@@ -137,17 +158,22 @@ internal fun Modifier.fastScrollDrag(
                     return of?.takeIf { it.isAttached }?.localPositionOf(from, at)
                 }
                 val pen = isPen(down)
-                // A finger in the edge strip brings the handle up, even when the list has not moved.
+                // A finger in the outer edge strip brings the handle up, even when the list has not moved.
                 if (down.type == PointerType.Touch && !palm(down.uptimeMillis)) {
                     val width = state.container?.size?.width ?: 0
-                    if (width > 0 && down.position.x >= width - FastScrollMetrics.edgeStrip.toPx()) state.reveal()
+                    val inEdge = if (currentPhysicalStart) down.position.x <= FastScrollMetrics.edgeStrip.toPx()
+                    else down.position.x >= width - FastScrollMetrics.edgeStrip.toPx()
+                    if (width > 0 && inEdge) state.reveal()
                 }
                 val thumb = state.thumb?.takeIf { it.isAttached } ?: return@awaitEachGesture
                 val onThumb = local(thumb, down.position) ?: return@awaitEachGesture
                 if (onThumb.x !in 0f..thumb.size.width.toFloat() || onThumb.y !in 0f..thumb.size.height.toFloat()) return@awaitEachGesture
                 if (pen && !currentStylus) return@awaitEachGesture
                 // The wide grab area is for fingers: a pen only takes hold of the thumb that is drawn.
-                if (pen && onThumb.x < thumb.size.width - (FastScrollMetrics.thumbWidth + 6.dp).toPx()) return@awaitEachGesture
+                val drawnWidth = if (currentSubtle) FastScrollMetrics.subtleActiveThumbWidth + 8.dp else FastScrollMetrics.thumbWidth + 6.dp
+                val outsidePenThumb = if (currentPhysicalStart) onThumb.x > drawnWidth.toPx()
+                else onThumb.x < thumb.size.width - drawnWidth.toPx()
+                if (pen && outsidePenThumb) return@awaitEachGesture
                 if (down.type == PointerType.Touch && palm(down.uptimeMillis)) return@awaitEachGesture
                 dragThumb(state, down, onThumb, { local(state.track, it)?.y }, { down.type == PointerType.Touch && palm(it) }, ::isPen) { change -> currentTake?.invoke() ?: change.consume() }
             }
@@ -195,19 +221,22 @@ internal suspend fun AwaitPointerEventScope.dragThumb(
 
 /** The fast-scroll handle of a continuous page list: drag it to jump through a long document. */
 @Composable
-internal fun FastScrollHandle(state: FastScrollState, list: LazyListState, modifier: Modifier = Modifier, onDragging: (Boolean) -> Unit = {}) {
+internal fun FastScrollHandle(
+    state: FastScrollState, list: LazyListState, modifier: Modifier = Modifier,
+    onDragging: (Boolean) -> Unit = {}, atStart: Boolean = false, subtle: Boolean = false,
+) {
     FastScrollHandle(state, list, {
         val info = list.layoutInfo
         val shown = info.visibleItemsInfo
         val viewport = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
-        val size = shown.map { it.size + info.mainAxisItemSpacing }.average().toFloat()
+        val size = if (shown.isEmpty()) 0f else shown.sumOf { it.size + info.mainAxisItemSpacing }.toFloat() / shown.size
         ScrollPlace(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset / (shown.firstOrNull()?.size?.coerceAtLeast(1) ?: 1).toFloat(),
             if (size > 0f) viewport / size else 1f, info.totalItemsCount, list.canScrollForward || list.canScrollBackward, list.isScrollInProgress)
     }, { index, within ->
         // The offset is in pixels: a part of the size of an item on screen (pages share one size).
         val itemSize = list.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
         list.requestScrollToItem(index, (within * itemSize).toInt())
-    }, modifier, onDragging)
+    }, modifier, onDragging, atStart, subtle)
 }
 
 /** The same handle for the page manager's grid, where several pages share a row. */
@@ -224,13 +253,14 @@ internal fun FastScrollHandle(state: FastScrollState, grid: LazyGridState, modif
     }, { index, within ->
         val itemSize = grid.layoutInfo.visibleItemsInfo.firstOrNull()?.size?.height ?: 0
         grid.requestScrollToItem(index, (within * itemSize).toInt())
-    }, modifier, {})
+    }, modifier, {}, atStart = false, subtle = false)
 }
 
 /** Shows when the list moves or the edge is touched, stays while a finger is on it or the list still moves, and fades when idle; while faded it is not there at all. */
 @Composable
 private fun FastScrollHandle(
-    state: FastScrollState, key: Any, read: () -> ScrollPlace, scrollTo: (Int, Float) -> Unit, modifier: Modifier, onDragging: (Boolean) -> Unit,
+    state: FastScrollState, key: Any, read: () -> ScrollPlace, scrollTo: (Int, Float) -> Unit,
+    modifier: Modifier, onDragging: (Boolean) -> Unit, atStart: Boolean, subtle: Boolean,
 ) {
     val currentRead by rememberUpdatedState(read)
     val place by remember(key) { derivedStateOf { currentRead() } }
@@ -243,7 +273,27 @@ private fun FastScrollHandle(
         // Position, not "is scrolling": pages are also moved by the pen canvas and by page jumps. A touch at the edge counts too,
         // and while a fling or a finger still moves the list the position keeps changing, so the timer keeps starting over.
         // The first value is only where the list is when it opens: the handle shows when something moves, not on arrival.
-        snapshotFlow { currentRead().let { Triple(it.first, it.within, it.moving) } to revealed }.drop(1).collectLatest { recent = true; delay(FastScrollMetrics.idleMillis); recent = false }
+        var until = 0L
+        var lastReveal = revealed
+        var last = place
+        snapshotFlow { place to revealed }.drop(1).collect { (next, reveal) ->
+            if (next.first != last.first || next.within != last.within || next.moving != last.moving || reveal != lastReveal) {
+                until = SystemClock.uptimeMillis() + FastScrollMetrics.idleMillis
+                if (!recent) {
+                    recent = true
+                    launch {
+                        while (true) {
+                            val wait = until - SystemClock.uptimeMillis()
+                            if (wait <= 0) break
+                            delay(wait)
+                        }
+                        recent = false
+                    }
+                }
+            }
+            last = next
+            lastReveal = reveal
+        }
     }
     DisposableEffect(key) { onDispose { state.dragged = null; state.held = false; onDragging(false) } }
     val label = stringResource(R.string.tools_fast_scroll)
@@ -256,25 +306,52 @@ private fun FastScrollHandle(
         val fraction = drag ?: fastScrollFraction(place.first, place.within, place.visible, place.total)
         val top = (fraction * travel).roundToInt()
         AnimatedVisibility((recent || drag != null || state.held || place.moving) && place.scrollable && place.total > 1,
-            Modifier.align(Alignment.TopEnd).offset { IntOffset(0, top) }, enter = fadeIn(), exit = fadeOut()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (drag != null) Surface(Modifier.padding(end = 4.dp).testTag("fast-scroll-label"), shape = RoundedCornerShape(10.dp), color = FolioColors.ScrollHandle, shadowElevation = 3.dp) {
+            Modifier.align(if (atStart) Alignment.TopStart else Alignment.TopEnd).offset { IntOffset(0, top) }, enter = fadeIn(), exit = fadeOut()) {
+            @Composable fun pageLabel() {
+                if (drag != null) Surface(
+                    Modifier.padding(start = if (atStart) 4.dp else 0.dp, end = if (atStart) 0.dp else 4.dp).testTag("fast-scroll-label"),
+                    shape = RoundedCornerShape(10.dp), color = FolioColors.ScrollHandle, shadowElevation = 3.dp,
+                ) {
                     Text("${fastScrollIndex(fraction, place.total) + 1} / ${place.total}", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), color = FolioColors.Knob, fontSize = 14.sp, maxLines = 1)
                 }
+            }
+            @Composable fun thumbTarget() {
                 DisposableEffect(Unit) { onDispose { state.thumb = null } }
                 // What is grabbed is wider and taller than what is seen, and reaches inward from the edge.
                 Box(Modifier.size(FastScrollMetrics.touchWidth, FastScrollMetrics.touchHeight).testTag("fast-scroll").semantics { contentDescription = label }.systemGestureExclusion()
-                    .onGloballyPositioned { state.thumb = it }, contentAlignment = Alignment.CenterEnd) {
+                    .onGloballyPositioned { state.thumb = it }, contentAlignment = if (atStart) Alignment.CenterStart else Alignment.CenterEnd) {
                     // Not a Surface: it takes the touches that land on it, and a pen on the handle must reach the page.
-                    val thumbShape = RoundedCornerShape(14.dp)
-                    Box(Modifier.padding(end = 6.dp).size(FastScrollMetrics.thumbWidth, FastScrollMetrics.thumbHeight).shadow(8.dp, thumbShape).clip(thumbShape)
-                        // A fixed dark fill with a white edge, whatever the accent colour: a white handle vanished on a white PDF
-                        // page, and a pale accent did the same.
-                        .background(FastScrollMetrics.thumbColor).border(2.dp, FolioColors.Knob, thumbShape)) {
-                        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
-                            repeat(3) { Box(Modifier.size(14.dp, 2.5.dp).background(FolioColors.Knob, RoundedCornerShape(2.dp))) }
+                    if (subtle) {
+                        val active = drag != null || state.held
+                        val w = if (active) FastScrollMetrics.subtleActiveThumbWidth else FastScrollMetrics.subtleThumbWidth
+                        val color = if (active) FolioColors.Sage.copy(alpha = 0.85f) else FolioColors.ChromeMuted.copy(alpha = 0.42f)
+                        Box(
+                            Modifier
+                                .padding(start = if (atStart) 4.dp else 0.dp, end = if (atStart) 0.dp else 4.dp)
+                                .size(w, FastScrollMetrics.subtleThumbHeight)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(color),
+                        )
+                    } else {
+                        val thumbShape = RoundedCornerShape(14.dp)
+                        Box(Modifier.padding(start = if (atStart) 6.dp else 0.dp, end = if (atStart) 0.dp else 6.dp).size(FastScrollMetrics.thumbWidth, FastScrollMetrics.thumbHeight).shadow(8.dp, thumbShape).clip(thumbShape)
+                            // A fixed dark fill with a white edge, whatever the accent colour: a white handle vanished on a white PDF
+                            // page, and a pale accent did the same.
+                            .background(FastScrollMetrics.thumbColor).border(2.dp, FolioColors.Knob, thumbShape)) {
+                            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+                                repeat(3) { Box(Modifier.size(14.dp, 2.5.dp).background(FolioColors.Knob, RoundedCornerShape(2.dp))) }
+                            }
                         }
                     }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (atStart) {
+                    thumbTarget()
+                    pageLabel()
+                } else {
+                    pageLabel()
+                    thumbTarget()
                 }
             }
         }

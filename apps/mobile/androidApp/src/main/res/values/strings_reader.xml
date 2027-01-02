@@ -274,10 +274,10 @@
     <string name="board_done">Done</string>
     <string name="board_share_title">Share board</string>
     <string name="board_link_help">People with this link see the board and draw on it live, from any browser. The session is end-to-end encrypted.</string>
-    <string name="board_clip_label">Folio live board</string>
+    <string name="board_clip_label">Moxue live board</string>
     <string name="board_copied">Copied</string>
     <string name="board_copy_link">Copy link</string>
-    <string name="board_join_message">Join my Folio board: %1$s</string>
+    <string name="board_join_message">Join my Moxue board: %1$s</string>
     <string name="board_send_live_link">Send live link</string>
     <string name="board_send_link">Send link…</string>
     <string name="board_stop_session">Stop session…</string>
@@ -306,7 +306,7 @@
     <string name="board_retry">Retry</string>
     <string name="board_webview_missing_title">System WebView is missing</string>
     <string name="board_webview_missing_detail">Live boards need the Android System WebView, which is missing or turned off on this device. Install or enable it, then open the board again.</string>
-    <string name="board_update_webview">Open WebView update page</string>
+    <string name="board_update_webview">Open app settings</string>
     <string name="reader_contents_collapse_all">Collapse all sections</string>
     <string name="reader_contents_expand_all">Expand all sections</string>
     <string name="reader_contents_order_last">Order: last to first</string>

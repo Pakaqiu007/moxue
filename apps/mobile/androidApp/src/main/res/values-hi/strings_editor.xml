@@ -220,7 +220,7 @@
     <string name="editor_add_link">लिंक जोड़ें</string>
     <string name="editor_save_pdf">PDF सेव करें</string>
     <string name="editor_save_png">PNG सेव करें</string>
-    <string name="editor_save_backup">Folio बैकअप सेव करें (.folio)</string>
+    <string name="editor_save_backup">Moxue बैकअप सेव करें</string>
     <string name="editor_save_backup_detail">लोकल मीडिया सहित बदली जा सकने वाली नोटबुक</string>
     <string name="editor_share_pdf">PDF शेयर करें</string>
     <string name="editor_choose_pdf_pages">PDF के लिए पेज चुनें…</string>
@@ -436,7 +436,7 @@
     <string name="editor_font_open_site">Google Fonts खोलें</string>
     <string name="editor_font_step2">उसे डाउनलोड करें</string>
     <string name="editor_font_step2_detail">फ़ॉन्ट खोलें, “Get font” पर और फिर “Download all” पर टैप करें. फ़ाइल आपके Downloads फ़ोल्डर में जाती है. उसे खोलने या अनज़िप करने की ज़रूरत नहीं.</string>
-    <string name="editor_font_step3">उसे Folio में जोड़ें</string>
+    <string name="editor_font_step3">उसे Moxue में जोड़ें</string>
     <string name="editor_font_step3_detail">यहाँ वापस आएँ, बटन पर टैप करें और डाउनलोड की गई फ़ाइल चुनें: ZIP, TTF या OTF.</string>
     <string name="editor_font_choose_file">फ़ाइल चुनें</string>
     <string name="editor_font_zip_empty">उस ZIP में कोई TTF या OTF फ़ॉन्ट नहीं है.</string>
@@ -444,7 +444,7 @@
     <string name="editor_font_remove">%1$s हटाएँ</string>
     <string name="editor_font_not_font">यह फ़ाइल TrueType या OpenType फ़ॉन्ट नहीं है.</string>
     <string name="editor_font_too_large">फ़ॉन्ट %1$d MB से बड़ा है.</string>
-    <string name="editor_font_unreadable">Folio यह फ़ाइल नहीं पढ़ सका. फिर से कोशिश करें.</string>
+    <string name="editor_font_unreadable">Moxue यह फ़ाइल नहीं पढ़ सका. फिर से कोशिश करें.</string>
     <string name="editor_beautify">लिखावट सुंदर बनाएँ</string>
     <string name="editor_beautify_short">सुंदर</string>
     <string name="editor_beautify_size">टेक्स्ट का आकार</string>
@@ -454,7 +454,7 @@
     <string name="editor_beautify_second_none">कोई नहीं</string>
     <string name="editor_beautify_off">सुंदर बनाना बंद करें</string>
     <string name="editor_beautify_setup_title">सुंदर चालू करें</string>
-    <string name="editor_beautify_setup_text">सुंदर आपके लिखते समय ही लिखावट को साफ़ टेक्स्ट में बदल देता है। उसे पढ़ने के लिए Folio को पहले आपकी भाषा डाउनलोड करनी होगी।</string>
+    <string name="editor_beautify_setup_text">सुंदर आपके लिखते समय ही लिखावट को साफ़ टेक्स्ट में बदल देता है। उसे पढ़ने के लिए Moxue को पहले आपकी भाषा डाउनलोड करनी होगी।</string>
     <string name="editor_beautify_setup_size">लगभग 20 MB, सिर्फ़ एक बार। आपके नोट्स इसी डिवाइस पर रहते हैं।</string>
     <string name="editor_beautify_setup_downloading">%1$s डाउनलोड हो रही है…</string>
     <string name="editor_beautify_setup_offline">आप ऑफ़लाइन हैं। इंटरनेट से कनेक्ट करें और फिर से कोशिश करें।</string>

@@ -8,7 +8,7 @@ async function bundle(file,defs){
 const worker=await bundle('worker.js',{WASM:JSON.stringify(fs.readFileSync('node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm','base64'))})
 const code=await bundle('app.js',{WORKER_CODE:JSON.stringify(worker)})
 const css=fs.readFileSync('node_modules/katex/dist/katex.min.css','utf8').replace(/url\((['"]?)(fonts\/[^)'" ]+)\1\)/g,(_,q,p)=>'url(data:font/woff2;base64,'+fs.readFileSync('node_modules/katex/dist/'+p,'base64')+')')
-const html=fs.readFileSync('index.html','utf8').replace('/*css*/',()=>css+fs.readFileSync('style.css','utf8')).replace('/*bundle*/',()=>code.replace(/<\/script/gi,'<\\/script'))
+const html=fs.readFileSync('index.html','utf8').replace('/*css*/',()=>css+fs.readFileSync('style.css','utf8')+fs.readFileSync('resource-hub.css','utf8')).replace('/*bundle*/',()=>code.replace(/<\/script/gi,'<\\/script'))
 fs.writeFileSync(root+'index.html',html)
 const licenses=['katex','html2canvas','dompurify','marked','quickjs-emscripten-core','@jitl/quickjs-wasmfile-release-sync'].map(n=>{
  const path='node_modules/'+n+'/'
@@ -17,5 +17,3 @@ const licenses=['katex','html2canvas','dompurify','marked','quickjs-emscripten-c
 })
 fs.writeFileSync(root+'NOTICE.txt',licenses.join('\n\n'))
 console.log(html.length)
-
-

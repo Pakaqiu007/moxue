@@ -39,7 +39,7 @@ fun recognizeShape(points: FloatArray, minSize: Float): FloatArray? {
     val path = Path(points)
     if (path.diagonal < minSize || !path.diagonal.isFinite()) return null
     val gap = hypot(path.x(path.count - 1) - path.x(0), path.y(path.count - 1) - path.y(0))
-    return if (gap > path.diagonal * .25f) straightLine(path) else closedShape(path)
+    return if (gap > path.diagonal * .25f) straightLine(path) ?: openPolylineAngle(path, minSize) else closedShape(path)
 }
 
 /**
@@ -79,6 +79,44 @@ private fun straightLine(path: Path): FloatArray? {
     if (slope < LEVEL_DEGREES || slope > 180f - LEVEL_DEGREES) by = ay
     if (abs(slope - 90f) < LEVEL_DEGREES) bx = ax
     return floatArrayOf(ax, ay, bx, by)
+}
+
+/** A two-segment open angle / V-shape (three vertices: start, corner, end), snapped clean when both legs are straight. */
+private fun openPolylineAngle(path: Path, minSize: Float): FloatArray? {
+    if (path.count < 6) return null
+    val ax = path.x(0); val ay = path.y(0)
+    var bx = path.x(path.count - 1); var by = path.y(path.count - 1)
+    var corner = -1
+    var maxDist = 0f
+    for (i in 2 until path.count - 2) {
+        val d = distanceToLine(path.x(i), path.y(i), ax, ay, bx, by)
+        if (d > maxDist) { maxDist = d; corner = i }
+    }
+    if (corner < 2 || maxDist < minSize * .18f) return null
+    val mx = path.x(corner); val my = path.y(corner)
+    val len1 = hypot(mx - ax, my - ay)
+    val len2 = hypot(bx - mx, by - my)
+    if (len1 < minSize * .42f || len2 < minSize * .42f) return null
+    var lenPath1 = 0f
+    for (i in 1..corner) lenPath1 += hypot(path.x(i) - path.x(i - 1), path.y(i) - path.y(i - 1))
+    var lenPath2 = 0f
+    for (i in corner + 1 until path.count) lenPath2 += hypot(path.x(i) - path.x(i - 1), path.y(i) - path.y(i - 1))
+    if (lenPath1 > len1 * 1.16f || lenPath2 > len2 * 1.16f) return null
+    for (i in 0..corner) if (distanceToLine(path.x(i), path.y(i), ax, ay, mx, my) > len1 * .085f) return null
+    for (i in corner until path.count) if (distanceToLine(path.x(i), path.y(i), mx, my, bx, by) > len2 * .085f) return null
+    val ux1 = (ax - mx) / len1; val uy1 = (ay - my) / len1
+    val ux2 = (bx - mx) / len2; val uy2 = (by - my) / len2
+    val dot = (ux1 * ux2 + uy1 * uy2).coerceIn(-1f, 1f)
+    val angleDeg = kotlin.math.acos(dot) * 180f / PI.toFloat()
+    if (angleDeg < 15f || angleDeg > 162f) return null
+    var sax = ax; var say = ay
+    val s1 = abs(atan2(say - my, sax - mx)) * 180f / PI.toFloat()
+    if (s1 < LEVEL_DEGREES || s1 > 180f - LEVEL_DEGREES) say = my
+    if (abs(s1 - 90f) < LEVEL_DEGREES) sax = mx
+    val s2 = abs(atan2(by - my, bx - mx)) * 180f / PI.toFloat()
+    if (s2 < LEVEL_DEGREES || s2 > 180f - LEVEL_DEGREES) by = my
+    if (abs(s2 - 90f) < LEVEL_DEGREES) bx = mx
+    return floatArrayOf(sax, say, mx, my, bx, by)
 }
 
 private fun closedShape(path: Path): FloatArray? {

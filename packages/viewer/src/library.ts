@@ -298,9 +298,9 @@ export function library(ask: Asker, tell: Tell, open: (id: string) => void, leav
 		view.classList.toggle('drawn', on); burger.setAttribute('aria-expanded', String(on)); body.inert = on; sidebar.inert = narrow.matches && !on;
 		if (on) sidebar.querySelector<HTMLElement>('nav button')?.focus(); else if (was) burger.focus();
 	};
-	const label = statusLabel(tie, tablet || 'Folio'), strip = statusLabel(tie);
+	const label = statusLabel(tie, tablet || 'Moxue'), strip = statusLabel(tie);
 	strip.node.classList.add('strip');
-	const sidebar = el('aside', { keydown: (event) => { if (event.key === 'Escape') drawer(false); } }, el('div', { class: 'brand' }, mark(), 'Folio'), side,
+	const sidebar = el('aside', { keydown: (event) => { if (event.key === 'Escape') drawer(false); } }, el('div', { class: 'brand' }, mark(), 'Moxue'), side,
 		el('div', { class: 'foot' }, languageButton('narrow', translate), label.node, el('button', { type: 'button', click: leave }, icon('unplug'), say.disconnect)));
 	const sendButton = el('button', { type: 'button', class: 'main send', 'aria-label': say.sendTitle, title: say.sendTitle, click: send }, icon('upload'), el('span', {}, say.send));
 	const scroller = el('div', { class: 'scroll' }, el('div', { class: 'page' }, heading, chips, main));

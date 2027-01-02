@@ -165,7 +165,7 @@
     <string name="home_edit_folder">Klasörü düzenle</string>
     <string name="home_export_pdf">PDF · tüm sayfalar</string>
     <string name="home_export_png">PNG · geçerli sayfa</string>
-    <string name="home_export_folio">Folio yedeği (.folio) · düzenlenebilir</string>
+    <string name="home_export_folio">Moxue yedeği · düzenlenebilir</string>
     <string name="home_rename_notebook">Defteri yeniden adlandır</string>
     <string name="home_notebook_name">Defter adı</string>
 
@@ -224,7 +224,7 @@
     </plurals>
     <string name="home_delete_permanently_title">Kalıcı olarak silinsin mi?</string>
     <string name="home_delete_folder_forever">"%1$s" klasörü kaldırılır. İçindeki defterler ve kitaplar kitaplığınızda klasörsüz olarak kalır.</string>
-    <string name="home_delete_book_forever">"%1$s" ile vurguları, notları ve okuma konumu Folio’dan kaldırılır. İçe aktardığınız özgün dosya değişmez.</string>
+    <string name="home_delete_book_forever">"%1$s" ile vurguları, notları ve okuma konumu Moxue’dan kaldırılır. İçe aktardığınız özgün dosya değişmez.</string>
     <string name="home_delete_note_forever">"%1$s" ve tüm sayfaları bu cihazdan kaldırılır. Bu işlem geri alınamaz.</string>
     <string name="home_empty_trash_title">Çöp kutusu boşaltılsın mı?</string>
     <plurals name="home_empty_trash_text">
@@ -371,7 +371,7 @@
     <string name="prefs_usage_title">Kullanım istatistiklerini ve kilitlenme raporlarını paylaş</string>
     <string name="prefs_usage_detail">Google Analytics ve Crashlytics üzerinden anonim kullanım ve kilitlenme raporları. Notlarınızın ve kitaplarınızın içeriği, başlıkları veya adları asla gönderilmez.</string>
     <string name="prefs_trash_title">Çöp kutusu</string>
-    <string name="prefs_trash_detail">Silinen öğeler bu süre boyunca Çöp kutusunda tutulur, ardından Folio açılırken silinir.</string>
+    <string name="prefs_trash_detail">Silinen öğeler bu süre boyunca Çöp kutusunda tutulur, ardından Moxue açılırken silinir.</string>
     <string name="prefs_ink_search_title">El yazısında ara</string>
     <string name="prefs_ink_search_detail">El yazısı sayfalardaki kelimeleri bulun. Yazılar bu cihazda okunur; el yazısı diliniz bir kez indirilir</string>
     <plurals name="prefs_retention_days">
@@ -386,7 +386,7 @@
     <string name="prefs_backup_detail">Yerel yedek klasörü, şimdi yedekleme, dışa aktarma ve geri yükleme</string>
     <string name="prefs_browser_detail">Notlarınızı Wi-Fi ağınızdaki bir bilgisayarda veya telefonda canlı görün</string>
     <string name="prefs_computer_title">Bilgisayarda göster</string>
-    <string name="prefs_computer_detail">Notlarınızı Wi-Fi üzerinden Mac veya Windows için Folio’ya gönderin</string>
+    <string name="prefs_computer_detail">Notlarınızı Wi-Fi üzerinden Mac veya Windows için Moxue’ya gönderin</string>
     <string name="prefs_reset">Varsayılanlara sıfırla</string>
     <string name="prefs_reset_title">Tercihler sıfırlansın mı?</string>
     <string name="prefs_reset_text">Vurgu rengi, köşeler, görünüm, sıralama, tam ekran ve Çöp kutusunda saklama süresi varsayılan değerlerine döner. Defterleriniz ve kitaplarınız değişmez.</string>
@@ -405,21 +405,17 @@
     <string name="sort_name">Ad</string>
 
     <!-- About -->
+    <string name="check_updates">Güncellemeleri denetle</string>
     <string name="about_title">Hakkında</string>
     <string name="about_tagline">El yazısı notlar ve e-kitap okuyucu</string>
     <string name="about_version">Sürüm %1$s</string>
-    <string name="about_open_allient">allient.io sitesini aç</string>
-    <string name="about_made_at">Geliştiren:</string>
-    <string name="about_made_at_allient">Geliştiren: Allient</string>
     <string name="about_privacy_title">Notlarınız bu cihazda kalır</string>
-    <string name="about_privacy_body">Hesap ve bulut eşitlemesi yoktur. Defterler, klasörler ve okuma notları uygulamanın özel depolama alanında tutulur. Bu nedenle uygulamayı kaldırmadan veya verilerini temizlemeden önce Akıllı yedeklemeyi açın ya da bir .folio dosyası dışa aktarın.</string>
-    <string name="about_privacy_internet">Folio interneti yalnızca canlı panolar, el yazısı modelinin indirilmesi, bazı dillerdeki belgelerin yazı tipleri, Google Play güncellemeleri ve Tercihler’den kapatabileceğiniz anonim kullanım istatistikleri için kullanır.</string>
+    <string name="about_privacy_body">Notlar yerel olarak saklanır. Uygulamayı kaldırmadan veya verileri temizlemeden önce yedekleyin.</string>
+    <string name="about_privacy_internet">Güncellemeler GitHub üzerinden denetlenir. İndirmeler yansı sunucusu kullanabilir. Yapay zekâ sohbeti internet gerektirir.</string>
     <string name="about_links">Bağlantılar</string>
-    <string name="about_link_docs">Belgeler ve daha fazla bilgi</string>
-    <string name="about_link_star">Folio’yu beğendiniz mi? GitHub’da yıldız verin</string>
+    <string name="about_link_star">Kaynak kodu</string>
     <string name="about_link_issues">Sorun bildir</string>
     <string name="about_link_issues_detail">GitHub’da bir sorun kaydı açın</string>
-    <string name="about_link_privacy">Gizlilik politikası</string>
     <string name="about_link_license">Lisans</string>
     <string name="about_libraries">Açık kaynak kitaplıkları</string>
     <string name="about_lib_ink">El yazısı çizgileri ve çizimi</string>
@@ -431,7 +427,6 @@
     <string name="about_lib_rbush">Mürekkep silme ve seçme için uzamsal dizin (Kotlin’e uyarlandı)</string>
     <string name="about_lib_lucide">Simgeler (ISC)</string>
     <string name="about_lib_geist">Arayüz yazı tipi (SIL OFL)</string>
-    <string name="about_footer">Folio, Apache License 2.0 ile lisanslanan açık kaynaklı bir yazılımdır. Allient tarafından geliştirilmiştir.</string>
 
     <!-- Backup settings -->
     <string name="backup_settings_title">Yedekleme ayarları</string>
@@ -440,7 +435,7 @@
     <string name="backup_smart_title">Akıllı yedekleme</string>
     <string name="backup_on_status">Açık: değişikliklerden sonra yedekler</string>
     <string name="backup_choose_to_start">Başlamak için bir klasör seçin</string>
-    <string name="backup_on_detail">İlk yedekleme, klasör seçildikten sonra başlar. Folio uzun oturumlarda yaklaşık 15 dakikada bir de yedekler ve atlanan bir şey olup olmadığını birkaç saatte bir denetler. Android arka plan işlemlerini geciktirebilir.</string>
+    <string name="backup_on_detail">İlk yedekleme, klasör seçildikten sonra başlar. Moxue uzun oturumlarda yaklaşık 15 dakikada bir de yedekler ve atlanan bir şey olup olmadığını birkaç saatte bir denetler. Android arka plan işlemlerini geciktirebilir.</string>
     <string name="backup_off_detail">Klasör seçmek için yedeklemeyi açın. Klasör seçimini iptal ederseniz yedekleme kapalı kalır.</string>
     <string name="backup_files_kept">Yedekleme kapalıyken mevcut yedek dosyaları saklanır.</string>
     <string name="backup_folder">Yedek klasörü</string>

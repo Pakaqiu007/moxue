@@ -156,7 +156,7 @@ fun main(args: Array<String>) {
             if (windowState.placement == WindowPlacement.Floating) settings["window"] = "${windowState.size.width.value.toInt()}x${windowState.size.height.value.toInt()}"
             exitApplication()
         }
-        Window(::leave, windowState, title = "Folio", icon = painterResource(Res.drawable.app_icon), onPreviewKeyEvent = { event ->
+        Window(::leave, windowState, title = "Moxue", icon = painterResource(Res.drawable.app_icon), onPreviewKeyEvent = { event ->
             (event.type == KeyEventType.KeyDown && (event.key == Key.F11 || fullScreen && event.key == Key.Escape)).also { if (it) turnFullScreen() }
         }) {
             val scope = rememberCoroutineScope()
@@ -174,7 +174,7 @@ fun main(args: Array<String>) {
                 override fun uploads(way: UploadWay) { files(upload, true, *way.to.kinds.map { ".$it" }.toTypedArray()).takeIf { it.isNotEmpty() }?.let { state.send(it, way) } }
                 override fun pdf(note: Notebook, only: List<Int>?) {
                     val dialog = FileDialog(window, savePdf, FileDialog.SAVE)
-                    dialog.file = (if (only == null) note.title else "${note.title} (${pageRanges(only)})").toSafeFileName("Folio") + ".pdf"
+                    dialog.file = (if (only == null) note.title else "${note.title} (${pageRanges(only)})").toSafeFileName("Moxue") + ".pdf"
                     dialog.isVisible = true
                     val name = dialog.file ?: return
                     state.savePdf(note, only, File(dialog.directory, if (name.endsWith(".pdf", true)) name else "$name.pdf"))

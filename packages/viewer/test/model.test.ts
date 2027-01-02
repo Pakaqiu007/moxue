@@ -32,7 +32,7 @@ test('sorts as a person would', () => {
 	expect(ids(sorted(itemsIn(old, { in: 'library' }), 'edited', 'en'))).toBe('n2 n3 n1');
 });
 test('knows the folders inside a folder', () => { expect([...within(list, new Set(['a']))]).toEqual(['a', 'b']); expect(ids(foldersIn(list, 'a'))).toBe('b'); });
-test('makes names a disk accepts', () => { expect(fileName('a/b: "c"\n', 'pdf')).toBe('a b c.pdf'); expect(fileName('  ', 'folio')).toBe('Folio.folio'); });
+test('makes names a disk accepts', () => { expect(fileName('a/b: "c"\n', 'pdf')).toBe('a b c.pdf'); expect(fileName('  ', 'folio')).toBe('Moxue.folio'); });
 test('closes a branch of the folders with all that is in it', () => {
 	const folders = [['a', 0], ['b', 1], ['c', 2], ['d', 1], ['e', 0]].map(([id, depth]) => ({ id: String(id), title: String(id), depth: Number(depth), notes: [] }));
 	const shown = (...folded: string[]) => branches(folders, new Set(folded)).map(({ folder, holds, shut }) => folder.id + (shut ? '+' : holds ? '-' : '')).join(' ');

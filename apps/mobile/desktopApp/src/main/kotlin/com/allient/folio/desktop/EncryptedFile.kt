@@ -57,7 +57,7 @@ internal object EncryptedFile {
     /** Decrypts [from] into [to]. Throws when the key is not its key or the file was changed; what [to] got must then be thrown away. */
     fun read(from: File, key: ByteArray, to: OutputStream) = DataInputStream(from.inputStream().buffered()).use { source ->
         try {
-            if (!source.readNBytes(MAGIC.size).contentEquals(MAGIC)) throw IOException("Not an encrypted Folio file")
+            if (!source.readNBytes(MAGIC.size).contentEquals(MAGIC)) throw IOException("Not an encrypted Moxue file")
             val prefix = source.readNBytes(7)
             if (prefix.size < 7) throw IOException("The file is cut off")
             var number = 0; var piece = source.readNBytes(PIECE + TAG)

@@ -40,7 +40,7 @@ internal fun gripScale(
         6, 7 -> box.height
         else -> minOf(box.width, box.height)
     }
-    val low = (minEdge / edge).coerceIn(.01f, .5f)
+    val low = if (edge >= minEdge) (minEdge / edge).coerceIn(.01f, 1f) else .5f
     return (1f + (arm.x * delta.x + arm.y * delta.y) / length2).coerceIn(low, limit.coerceAtLeast(1f))
 }
 
@@ -66,6 +66,7 @@ internal fun InkImage.resizedOnPaper(handle: Int, delta: Offset, page: Offset, m
         6, 7 -> 1f / height
         else -> minOf(1f / width, 1f / height)
     }
+    if (infinite) limit *= 100000f
     if (!infinite) {
         if (handle < 4) limit = minOf(limit, scaleRoom(bounds, pivot, page))
         else {
@@ -81,8 +82,8 @@ internal fun InkImage.resizedOnPaper(handle: Int, delta: Offset, page: Offset, m
     var factor = gripScale(box, handle, delta, minEdge, limit)
     // A turned picture can have a visible left edge to the right of its stored x.
     // The notebook codec bounds both stored coordinates and spans, including after reload.
-    if (handle !in 6..7) factor = maxOf(factor, .001f / width)
-    if (handle !in 4..5) factor = maxOf(factor, .001f / height)
+    if (handle !in 6..7) factor = maxOf(factor, minOf(.001f, width * .5f) / width)
+    if (handle !in 4..5) factor = maxOf(factor, minOf(.001f, height * .5f) / height)
     if (!infinite) {
         fun keepAnchor(value: Float, rate: Float) {
             val next = value + rate * (factor - 1f)
@@ -124,9 +125,9 @@ internal fun ObjectClipboard.forPageShape(from: Float, to: Float): ObjectClipboa
     if (images.isEmpty() || from <= 0f || to <= 0f || abs(from - to) < .001f) return this
     return copy(images = images.map { image ->
         val height = image.height * from / to
-        val factor = minOf(1f, 1f / height)
-        val w = (image.width * factor).coerceIn(.001f, 1f)
-        val h = (height * factor).coerceIn(.001f, 1f)
+        val factor = minOf(1f, 1f / height, 1f / image.width)
+        val w = image.width * factor
+        val h = height * factor
         val top = image.y + (image.height - h) * .5f
         image.copy(x = image.x + (image.width - w) * .5f,
             y = if (image.y in 0f..1f) top.coerceIn(0f, 1f - h) else top, width = w, height = h)

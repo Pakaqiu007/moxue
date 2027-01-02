@@ -274,10 +274,10 @@
     <string name="board_done">Fertig</string>
     <string name="board_share_title">Board teilen</string>
     <string name="board_link_help">Personen mit diesem Link sehen das Board und zeichnen live darauf, in jedem Browser. Die Sitzung ist Ende-zu-Ende-verschlüsselt.</string>
-    <string name="board_clip_label">Folio-Live-Board</string>
+    <string name="board_clip_label">Moxue-Live-Board</string>
     <string name="board_copied">Kopiert</string>
     <string name="board_copy_link">Link kopieren</string>
-    <string name="board_join_message">Komm auf mein Folio-Board: %1$s</string>
+    <string name="board_join_message">Komm auf mein Moxue-Board: %1$s</string>
     <string name="board_send_live_link">Live-Link senden</string>
     <string name="board_send_link">Link senden…</string>
     <string name="board_stop_session">Sitzung beenden…</string>
@@ -306,7 +306,7 @@
     <string name="board_retry">Erneut versuchen</string>
     <string name="board_webview_missing_title">System-WebView fehlt</string>
     <string name="board_webview_missing_detail">Live-Boards brauchen das Android-System-WebView, das auf diesem Gerät fehlt oder deaktiviert ist. Installiere oder aktiviere es und öffne das Board erneut.</string>
-    <string name="board_update_webview">WebView-Seite öffnen</string>
+    <string name="board_update_webview">App-Einstellungen öffnen</string>
     <string name="reader_contents_collapse_all">Alle Abschnitte einklappen</string>
     <string name="reader_contents_expand_all">Alle Abschnitte ausklappen</string>
     <string name="reader_contents_order_last">Reihenfolge: Ende bis Anfang</string>

@@ -1,3 +1,4 @@
+import {exportedExam} from './exam-builder.js'
 import {compose,locator,modes} from './studio.js'
 import {normalizeMath,shieldMath} from './math.js'
 import {physicsMath} from './physics.js'
@@ -105,7 +106,7 @@ function startCardChat({mode,prompt,img,check,origin}){
   else{notice('请先配置模型后再提问');post('settings')}
  }
 }
-const study=window.InkHost?learning({post,profile:()=>profile,current:()=>cur,input,save:saveNow,md,renderInlineMath,notice,local,output,isFull:()=>fullMode,isHome:()=>homeMode,getOrigin:()=>pageOrigin,startCardChat}):null
+const study=window.InkHost?learning({post,busy:()=>busy,profile:()=>profile,current:()=>cur,input,save:saveNow,md,renderInlineMath,notice,local,output,isFull:()=>fullMode,isHome:()=>homeMode,getOrigin:()=>pageOrigin,startCardChat}):null
 function fresh(){return {id:uid(),title:'新对话',page,messages:[]}}
 function pick(s){
  if(busy)return
@@ -656,6 +657,7 @@ function submit(tx){
  el('article',main,'','typing');post('ask',{request,system:prompt,messages,image:src,textOnly:textOnlyMode})
 }
 window.receive=d=>{
+ if((d.type==='delta'||d.type==='end')&&study?.resourceReply(d))return
  switch(d.type){
   case 'init':page=d.page;pageOrigin=d.origin||null;profile=d.profile;syncArtChoice();sessions=d.sessions||[];fullMode=d.full!==false;homeMode=!!d.home;document.body.classList.toggle('light-mode',!fullMode);pick(sessions.find(s=>s.page===page)||fresh());break
   case 'page':page=d.page;pageOrigin=d.origin||null;if(!cur.messages.length)cur.page=page;active=null;updatePreview();break
@@ -722,5 +724,9 @@ window.onpagehide=()=>{study?.silence();saveNow()}
 if(window.InkHost)post('ready')
 else{
  solo=true;document.body.classList.add('export');$('header').remove();$('#hub')?.remove();$('footer').remove()
- try{card(main,JSON.parse(decodeURIComponent(escape(atob(document.querySelector('meta[name=widget]').content)))))}catch{el('p',main,'需要有效的组件数据')}
+ try{
+  const data=JSON.parse(decodeURIComponent(escape(atob(document.querySelector('meta[name=widget]').content))))
+  if(data?.format==='exam-v1')exportedExam(main,data,md,renderInlineMath)
+  else card(main,data)
+ }catch{el('p',main,'需要有效的组件或试卷数据')}
 }

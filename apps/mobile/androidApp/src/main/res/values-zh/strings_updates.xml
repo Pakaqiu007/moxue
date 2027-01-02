@@ -1,0 +1,20 @@
+<resources>
+    <string name="update_check">检查更新</string>
+    <string name="update_title">墨学 %1$s</string>
+    <string name="update_current">当前版本 %1$s</string>
+    <string name="update_latest">已是最新版本</string>
+    <string name="update_failed">暂时无法检查更新，请检查网络或打开下载页。</string>
+    <string name="update_details">发现新版本，详情可在下载页查看。</string>
+    <string name="update_retry">下载或校验失败，请重试或打开下载页。</string>
+    <string name="update_permission">请在系统设置中允许墨学安装未知应用，返回后继续安装。</string>
+    <string name="update_install_failed">未能启动安装器，请检查系统设置或打开下载页。</string>
+    <string name="update_dev">当前为开发版，安装正式版将以独立应用共存（不会覆盖开发版数据）。</string>
+    <string name="update_browser">在浏览器打开下载页</string>
+    <string name="update_ignore">忽略此版本</string>
+    <string name="update_now">立即更新</string>
+    <string name="update_get">安装正式版</string>
+    <string name="update_settings">前往设置</string>
+    <string name="update_later">稍后提醒</string>
+    <string name="update_cancel">取消下载</string>
+    <string name="update_no_handler">没有可用的应用能打开此页面。</string>
+</resources>

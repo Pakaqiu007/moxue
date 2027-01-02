@@ -274,10 +274,10 @@
     <string name="board_done">Bitti</string>
     <string name="board_share_title">Panoyu paylaş</string>
     <string name="board_link_help">Bu bağlantıya sahip kişiler panoyu görür ve herhangi bir tarayıcıdan canlı olarak çizim yapar. Oturum uçtan uca şifrelidir.</string>
-    <string name="board_clip_label">Folio canlı panosu</string>
+    <string name="board_clip_label">Moxue canlı panosu</string>
     <string name="board_copied">Kopyalandı</string>
     <string name="board_copy_link">Bağlantıyı kopyala</string>
-    <string name="board_join_message">Folio panoma katılın: %1$s</string>
+    <string name="board_join_message">Moxue panoma katılın: %1$s</string>
     <string name="board_send_live_link">Canlı bağlantıyı gönder</string>
     <string name="board_send_link">Bağlantı gönder…</string>
     <string name="board_stop_session">Oturumu durdur…</string>
@@ -306,7 +306,7 @@
     <string name="board_retry">Yeniden dene</string>
     <string name="board_webview_missing_title">System WebView eksik</string>
     <string name="board_webview_missing_detail">Canlı panolar için Android System WebView gerekir; bu cihazda eksik veya kapalı. Yükleyin ya da etkinleştirin, ardından panoyu yeniden açın.</string>
-    <string name="board_update_webview">WebView güncelleme sayfasını aç</string>
+    <string name="board_update_webview">Uygulama ayarlarını aç</string>
     <string name="reader_contents_collapse_all">Tüm bölümleri daralt</string>
     <string name="reader_contents_expand_all">Tüm bölümleri genişlet</string>
     <string name="reader_contents_order_last">Sıra: sondan başa</string>

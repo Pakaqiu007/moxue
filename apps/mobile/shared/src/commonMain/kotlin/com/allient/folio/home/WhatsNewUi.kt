@@ -66,7 +66,7 @@ internal fun WhatsNewDialog(version: String, onClose: () -> Unit) {
                             Canvas(Modifier.matchParentSize().clipToBounds()) { drawWhatsNewSky() }
                             Column(Modifier.fillMaxWidth(.6f).padding(start = 24.dp, top = 20.dp)) {
                                 Text(stringResource(Res.string.whats_new_title), Modifier.semantics { heading() }, fontSize = 25.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = FolioColors.OnStage)
-                                if (version.isNotBlank()) Text("Folio $version", Modifier.padding(top = 3.dp), fontSize = 13.sp, lineHeight = 18.sp, color = FolioColors.OnStage.copy(alpha = .85f))
+                                if (version.isNotBlank()) Text("Moxue $version", Modifier.padding(top = 3.dp), fontSize = 13.sp, lineHeight = 18.sp, color = FolioColors.OnStage.copy(alpha = .85f))
                             }
                         }
                         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {

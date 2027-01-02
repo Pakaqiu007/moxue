@@ -51,12 +51,10 @@ internal fun paperClip(data: ClipData?): PaperClip {
 
 /** A fresh, app-owned copy using the same import limits, decode checks and EXIF handling as
  * inserting a picture. fitPicture's default reference page has height/width 1.6. */
-internal fun NotebookFiles.copyPaperImage(uri: Uri, pageShape: Float): InkImage {
+internal fun NotebookFiles.copyPaperImage(uri: Uri, pageShape: Float, viewport: VisiblePaperViewport = VisiblePaperViewport(pageShape = pageShape)): InkImage {
     require(uri.scheme == "content")
     val fitted = importImages(uri).single().images.single()
-    val h = fitted.height * 1.6f / pageShape
-    val k = minOf(.5f / fitted.width, .55f / h)
-    return fitted.copy(width = (fitted.width * k).coerceAtLeast(.001f), height = (h * k).coerceAtLeast(.001f))
+    return ImageStickerEngine.fitted(fitted, viewport)
 }
 
 internal fun InkCanvasView.pasteCopies(
@@ -145,11 +143,12 @@ internal fun InkCanvasView.bindPaperPaste(
             return@paste
         }
         val aspect = pageShape
+        val viewport = resolveVisiblePaperViewport(this, infiniteCanvas)
         scope.launch {
             var imported: InkImage? = null
             try {
                 try {
-                    withContext(Dispatchers.IO) { imported = files.copyPaperImage(uri, aspect) }
+                    withContext(Dispatchers.IO) { imported = files.copyPaperImage(uri, aspect, viewport) }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {

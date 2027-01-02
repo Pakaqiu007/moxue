@@ -43,6 +43,22 @@ internal class StudioArchive(dir: File) {
         }
         return reply
     }
+
+    /** Returns every learning.db docId referenced by saved Studio works so deduplication never orphans citations. */
+    fun referencedDocIds(): Set<String> = runCatching {
+        val all = JSONObject(String(store.readFully(), Charsets.UTF_8))
+        buildSet {
+            val keys = all.keys()
+            while (keys.hasNext()) {
+                val rec = all.optJSONObject(keys.next()) ?: continue
+                val refs = rec.optJSONArray("refs") ?: continue
+                for (i in 0 until refs.length()) {
+                    val docId = refs.optJSONObject(i)?.optString("docId").orEmpty()
+                    if (docId.isNotEmpty()) add(docId)
+                }
+            }
+        }
+    }.getOrDefault(emptySet())
 }
 
 // Capture only assistant-visible deltas already decoded by RemoteTeacher.

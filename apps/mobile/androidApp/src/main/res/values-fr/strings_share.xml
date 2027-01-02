@@ -7,10 +7,10 @@
     <string name="share_tab_browser">Navigateur</string>
     <string name="share_tab_app">App Mac ou Windows</string>
     <string name="share_app_lead">Vos notes dans une app sur votre ordinateur : en direct pendant que vous écrivez, conservées chiffrées pour les lire hors ligne, avec la recherche.</string>
-    <string name="share_app_step_get">Sur l’ordinateur, téléchargez Folio pour Mac ou Windows depuis :</string>
+    <string name="share_app_step_get">Versions pour ordinateur disponibles :</string>
     <string name="share_app_step_wifi">Connectez l’ordinateur au même Wi-Fi que cet appareil.</string>
     <string name="share_app_step_start">Touchez « %1$s » ici.</string>
-    <string name="share_app_step_connect">Sur l’ordinateur, ouvrez Folio et choisissez « Récupérer les notes de la tablette », puis cet appareil. Si les deux affichent le même code, confirmez-le sur les deux.</string>
+    <string name="share_app_step_connect">Sur l’ordinateur, ouvrez Moxue et choisissez « Récupérer les notes de la tablette », puis cet appareil. Si les deux affichent le même code, confirmez-le sur les deux.</string>
     <string name="share_app_start">Afficher mes notes</string>
     <string name="share_step_wifi">Connectez l’ordinateur ou le téléphone au même Wi-Fi que cet appareil.</string>
     <string name="share_step_open">Sur l’ordinateur ou le téléphone, ouvrez cette page dans Chrome ou Edge :</string>
@@ -18,7 +18,7 @@
     <string name="share_step_code">Les deux affichent un code. S’il est identique, touchez « %1$s » ici.</string>
     <string name="share_all">Afficher toutes mes notes</string>
     <string name="share_all_detail">Avec vos livres. Le navigateur pourra aussi chercher, télécharger, les ranger dans des dossiers et importer des fichiers ici</string>
-    <string name="share_offline">Pas d’internet ?</string>
+    <string name="share_offline">Autoriser le partage local</string>
     <string name="share_offline_detail">Ouvre la page depuis cet appareil. À utiliser seulement sur un Wi-Fi de confiance : la page elle-même n’est pas protégée en chemin.</string>
     <string name="share_ask_title">%1$s est à vous ?</string>
     <string name="share_ask_note">Autorisez-le seulement s’il affiche ce même code. Il verra cette note tant que vous la partagez.</string>
@@ -26,8 +26,8 @@
     <string name="share_watching">Affichée dans %1$s</string>
     <string name="share_stop">Arrêter</string>
     <string name="share_close">Fermer</string>
-    <string name="share_failed">Folio n’a pas pu commencer le partage. Fermez et réessayez.</string>
-    <string name="share_blocked_body">Plusieurs tentatives se sont terminées sans votre accord ; Folio ne répond donc plus. Fermez puis rouvrez pour continuer.</string>
-    <string name="share_permission_body">Android demande avant qu’une application puisse parler aux autres appareils de votre Wi-Fi. Folio s’en sert seulement pour afficher vos notes où vous le dites.</string>
+    <string name="share_failed">Moxue n’a pas pu commencer le partage. Fermez et réessayez.</string>
+    <string name="share_blocked_body">Plusieurs tentatives se sont terminées sans votre accord ; Moxue ne répond donc plus. Fermez puis rouvrez pour continuer.</string>
+    <string name="share_permission_body">Android demande avant qu’une application puisse parler aux autres appareils de votre Wi-Fi. Moxue s’en sert seulement pour afficher vos notes où vous le dites.</string>
     <string name="share_waiting">En attente d’un navigateur</string>
 </resources>

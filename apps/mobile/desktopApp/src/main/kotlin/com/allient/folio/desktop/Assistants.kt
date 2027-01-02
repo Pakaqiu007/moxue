@@ -66,7 +66,7 @@ internal class Assistants(private val state: DesktopState, private val settings:
         if (Files.getFileStore(at.parent).supportsFileAttributeView("posix")) Files.setPosixFilePermissions(at.parent, PosixFilePermissions.fromString("rwx------"))
         // One left by a run that was killed is removed; one that answers belongs to another open Folio.
         val taken = runCatching { SocketChannel.open(StandardProtocolFamily.UNIX).use { it.connect(UnixDomainSocketAddress.of(at)) } }.isSuccess
-        if (taken) throw IOException("Another Folio is open")
+        if (taken) throw IOException("Another Moxue is open")
         Files.deleteIfExists(at)
         val mine = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
         try { mine.bind(UnixDomainSocketAddress.of(at)) } catch (error: Exception) { mine.close(); throw error }
@@ -88,14 +88,14 @@ internal class Assistants(private val state: DesktopState, private val settings:
 
     private fun serve(call: SocketChannel) {
         val request = Channels.newInputStream(call).line(McpBridge.MAX_REQUEST) ?: return
-        val answer = try { answer(readJson(request)) } catch (_: Exception) { toolText("Folio could not do this.", error = true) } catch (_: OutOfMemoryError) { toolText("This is too big for Folio to do now.", error = true) }
+        val answer = try { answer(readJson(request)) } catch (_: Exception) { toolText("Moxue could not do this.", error = true) } catch (_: OutOfMemoryError) { toolText("This is too big for Moxue to do now.", error = true) }
         val bytes = ByteBuffer.wrap("$answer\n".toByteArray())
         while (bytes.hasRemaining()) call.write(bytes)
     }
 
     private fun answer(request: JObject): JObject {
         val tool = AssistantTool.entries.firstOrNull { it.id == request.opt("name") } ?: return toolText("Unknown tool", error = true)
-        val missing = when (tool.needs) { Permission.Read -> null; Permission.Act -> "Use Folio".takeIf { !acting }; Permission.Suggest -> "Suggest additions".takeIf { !suggesting } }
+        val missing = when (tool.needs) { Permission.Read -> null; Permission.Act -> "Use Moxue".takeIf { !acting }; Permission.Suggest -> "Suggest additions".takeIf { !suggesting } }
         if (missing != null) return toolText("The person has not allowed this. They can turn on “$missing” in File → Connect an assistant.", error = true)
         val done = try { runBlocking { tools.run(tool, request.optObject("arguments") ?: JObject()) } } catch (problem: ToolProblem) { return toolText(problem.message!!, error = true) }
         // Turned off while it was being read.
@@ -120,12 +120,12 @@ internal class AssistantCommand(private val words: List<String>, private val win
     }
     private fun quoted(word: String) = "\"" + word.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
-    val claudeCode = "claude mcp add --scope user folio -- $line"
-    val codex = "codex mcp add folio -- $line"
+    val claudeCode = "claude mcp add --scope user moxue -- $line"
+    val codex = "codex mcp add moxue -- $line"
     val file = """
         {
           "mcpServers": {
-            "folio": {
+            "moxue": {
               "command": ${quoted(words.first())},
               "args": [${words.drop(1).joinToString(transform = ::quoted)}]
             }
@@ -134,10 +134,10 @@ internal class AssistantCommand(private val words: List<String>, private val win
     """.trimIndent()
     /** For an assistant that sets itself up. In English, whatever language Folio speaks: it is not the person who reads it. */
     val instructions = """
-Set up the MCP server of Folio, my handwritten notes app, so that you can use it.
+Set up the MCP server of Moxue, my handwritten notes app, so that you can use it.
 
 It is a local stdio server that is part of the app on this computer. There is nothing to download.
-- Name: folio
+- Name: moxue
 - Command: ${words.first()}
 - Arguments: ${words.drop(1).joinToString(" ")}
 
@@ -147,7 +147,7 @@ Add it for my user account, the way your app adds MCP servers:
 - Apps with a JSON settings file (Claude Desktop, Cursor and others): merge this in and keep everything else that is there:
 $file
 
-Then tell me if I have to restart you. To check it, call the tool list_notes. It answers only while Folio is open and "Read notes" is on in File > Connect an assistant. Change nothing else.
+Then tell me if I have to restart you. To check it, call the tool list_notes. It answers only while Moxue is open and "Read notes" is on in File > Connect an assistant. Change nothing else.
 """.trim()
 
     companion object {

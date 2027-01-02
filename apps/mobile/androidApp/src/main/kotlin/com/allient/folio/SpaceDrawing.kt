@@ -19,15 +19,15 @@ internal inline fun Canvas.drawSpaceBands(
     }
 }
 
-internal fun Canvas.drawPageImage(image: InkImage, bitmap: Bitmap, bounds: RectF, paint: Paint) {
+internal fun Canvas.drawPageImage(image: InkImage, bitmap: Bitmap, bounds: RectF, paint: Paint, dark: Boolean = false) {
     if (image.gaps.isEmpty()) {
-        drawBitmap(bitmap, null, bounds, paint)
+        StickerDrawing.draw(this, bitmap, image, bounds, paint, dark)
         return
     }
     val source = RectF(bounds)
     drawSpaceBands(image.gaps, bounds.left, bounds.top, bounds.right, bounds.bottom) { h ->
         source.bottom = source.top + h
-        drawBitmap(bitmap, null, source, paint)
+        StickerDrawing.draw(this, bitmap, image, source, paint, dark)
     }
 }
 

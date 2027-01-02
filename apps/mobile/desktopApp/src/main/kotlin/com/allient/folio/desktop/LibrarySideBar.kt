@@ -73,7 +73,7 @@ import org.jetbrains.compose.resources.stringResource
 @Composable
 internal fun FolioName(modifier: Modifier = Modifier) = Row(modifier, verticalAlignment = Alignment.CenterVertically) {
     FolioSymbol(Modifier.size(23.dp, 26.dp), FolioColors.Sage)
-    Text("Folio", Modifier.padding(start = 10.dp), style = type(20, FontWeight.SemiBold, -.3f), color = FolioColors.Ink)
+    Text("Moxue", Modifier.padding(start = 10.dp), style = type(20, FontWeight.SemiBold, -.3f), color = FolioColors.Ink)
 }
 
 @Composable
@@ -121,7 +121,7 @@ internal fun UpdateLabel(updates: Updates, modifier: Modifier = Modifier) {
         LucideGlyph(Lucide.Download, Modifier.size(18.dp), FolioColors.Sage)
         Column {
             Text(stringResource(Res.string.update_label), style = type(14, FontWeight.SemiBold))
-            Text("Folio $version", style = type(13), color = FolioColors.Muted)
+            Text("Moxue $version", style = type(13), color = FolioColors.Muted)
         }
     }
 }

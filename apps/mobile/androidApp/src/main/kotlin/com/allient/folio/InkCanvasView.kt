@@ -13,7 +13,6 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.view.MotionEvent
-import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
@@ -70,6 +69,12 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
      * page's width/height, so the image keeps its shape whatever the canvas size (split screen makes it short).
      */
     var onImageDrop: ((android.net.Uri, Offset, Float) -> Boolean)? = null
+    /** V20 Track C: high-precision geometric scribble-to-erase detector (zero false erases). */
+    private val scribbleEraseDetector = ScribbleEraseDetector()
+    /** V20 Track C: cross-pane lasso/image drag coordinator hooks. */
+    internal var crossPaneDragCoordinator: CrossPaneDragCoordinator? = null
+    internal var crossPaneId: String? = null
+    private var crossPaneDragActive = false
 
     private fun handleImageDrag(event: android.view.DragEvent): Boolean {
         val receiver = onImageDrop ?: return false
@@ -165,6 +170,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     }
     /** Drops whatever the current gesture was doing, unsaved. */
     private fun abortGesture() {
+        linePreview = null
         paperTouch.cancel()
         cancelLongPressPicker(); removeCallbacks(shapeHold); removeCallbacks(eraseHold)
         pinPending = false; removeCallbacks(addPinRunnable)
@@ -179,6 +185,15 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (previousEdits != null) strokes = previousEdits
         lastEraserPoint = null; eraseGesture = false; eraserCursor = null
         draggingObject = false; resizingTextCard = false; rotatingObject = false; objectHandle = -1; resizingSelection = false; rotatingSelection = false; stretchAxis = 0
+        heldShapeDrag?.let { drag ->
+            heldShapeSession?.let { session ->
+                session.shape = drag.startShape
+                applyHeldShapeStroke(session, notify = false)
+            }
+        }
+        heldShapeDrag = null
+        heldShapeReleaseTap = null
+        releaseTap = null
         horizontalSwipeTracking = false; horizontalSwipeConsumed = false; endPageDrag(false)
         fingerSwipeActive = false; panningActive = false
         activePointerId = MotionEvent.INVALID_POINTER_ID; multitouch = false
@@ -240,6 +255,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     var freePan = false
         set(value) {
             if (field == value) return
+            if (!documentZoom) paperFling.stop()
             field = value
             manuallyPlaced = false
             if (!value && width > 0 && !documentZoom) {
@@ -286,13 +302,16 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private var panLastRaw = Offset.Zero
     private var previousMultiRawFocus = Offset.Zero
     private val pinchSpan = PinchSpan()
-    private val paperFling by lazy { PaperFling(this, move = { dx, dy ->
-        val oldX = panX; val oldY = panY
+    private val paperFling: PaperFling by lazy { PaperFling(this, move = { motion ->
+        val x = panX + motion.dx
+        val y = panY + motion.dy
+        panX = x
+        panY = y
+        keepPanFraction = true
         panningActive = true
-        panX += dx; panY += dy
         constrainPan(notifyViewport = false)
+        motion.clipped(panX != x, panY != y)
         invalidate()
-        oldX != panX || oldY != panY
     }, settled = {
         panningActive = false
         if (pinchZoom != null) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
@@ -438,9 +457,15 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         CanvasAction.Arrange.takeUnless { paperTouch.secondary }, CanvasAction.Delete)
     private val rotateGlyph by lazy { androidx.core.graphics.PathParser.createPathFromPathData(InkIcon.RotateRight.path) }
     private val pinchSettleRunnable = Runnable {
-        if (pinchZoom != null && !multitouch && !panningActive) {
+        if (pinchZoom != null && !multitouch && !panningActive && !paperFling.active && documentPreview?.gliding != true) {
             pinchZoom = null
             postInvalidateOnAnimation()
+        }
+    }
+    internal fun onDocumentGlideSettled() {
+        if (pinchZoom != null) {
+            removeCallbacks(pinchSettleRunnable)
+            postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS)
         }
     }
     private var lastReportedZoom = Float.NaN
@@ -454,33 +479,8 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             onZoomChanged(zoomValue)
         }
     }
-    // The infinite board retains its existing detector. Bounded sheets project pan and zoom together.
-    private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-            removeCallbacks(pinchSettleRunnable)
-            finishGesture(); settleFrontInkForViewport()
-            // The page stays recorded at the zoom the pinch started at and is only scaled while the fingers move.
-            if (pinchZoom == null) pinchZoom = zoomValue
-            return true
-        }
-        override fun onScaleEnd(detector: ScaleGestureDetector) {
-            // Debounce HD re-recording so continuous zoom-in/out never thrashes RenderNodes or flashes.
-            removeCallbacks(pinchSettleRunnable)
-            postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS)
-            notifyZoom(force = true)
-            onViewportChanged?.invoke()
-        }
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            val previous = zoomValue
-            zoomValue = (previous * detector.scaleFactor).coerceIn(minZoom, 5f)
-            val factor = zoomValue / previous
-            // Scale around the current focal point. Centroid translation is handled
-            // independently from MotionEvent below, including when span stays constant.
-            panX = detector.focusX - (detector.focusX - panX) * factor
-            panY = detector.focusY - (detector.focusY - panY) * factor
-            constrainPan(notifyViewport = false); notifyZoom(); postInvalidateOnAnimation(); return true
-        }
-    })
+    private val pinchOriginX = PinchOrigin()
+    private val pinchOriginY = PinchOrigin()
 
     var strokes: List<InkStroke> = emptyList()
         set(value) {
@@ -493,9 +493,14 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             // While something is dragged the page under it stays as it was recorded (see DragLift).
             if (still) postInvalidateOnAnimation() else contentChanged()
             strokeIndex.prepare(value)
+            heldShapeSession?.let { session ->
+                if (value.none { it.id == session.strokeId }) {
+                    heldShapeSession = null; heldShapeDrag = null; heldShapeReleaseTap = null
+                }
+            }
         }
     var brush: BrushStyle = brushes[0]
-        set(value) { if (field != value) { finishGesture(); resetFrontInk() }; field = value }
+        set(value) { if (field != value) { finishGesture(); resetFrontInk(); if (value.eraser) clearHeldShapeEdit() }; field = value }
     var threshold: Float = pressureProfiles[1].threshold
     var pressureCurve: ResponseCurve = defaultPressureCurve
     var pressureCurveEnabled: Boolean = true
@@ -506,7 +511,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private var lastSampleTime = 0L
     var onStrokesChanged: (List<InkStroke>) -> Unit = onChanged
     var mode: CanvasMode = CanvasMode.Write
-        set(value) { if (field != value) { finishGesture(); resetFrontInk() }; field = value }
+        set(value) { if (field != value) { finishGesture(); resetFrontInk(); if (value != CanvasMode.Write) clearHeldShapeEdit() }; field = value }
     var shapeKind: ShapeKind = ShapeKind.Line
         set(value) { if (field != value) finishGesture(); field = value }
     var shapeFilled: Boolean = false
@@ -726,6 +731,267 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         set(value) { if (field != value) { field = value; invalidate() } }
     private val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private var holdAnchor = Offset.Zero
+    private class HeldShapeSession(
+        val strokeId: String,
+        var shape: EditableHeldShape,
+        val referenceId: String? = null,
+    )
+    private class HeldShapeDrag(
+        val pointerId: Int,
+        val hit: HeldShapeHit,
+        val startX: Float,
+        val startY: Float,
+        val startShape: EditableHeldShape,
+    )
+    private class LinePreview(val xy: FloatArray, val reference: InkStroke?, val other: Pair<Float, Float>?)
+    private var linePreview: LinePreview? = null
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+
+    private fun startLinePreview(xy: FloatArray, d: Float) {
+        var draft = LinePreview(xy, null, null)
+        if (xy.size == 4) {
+            var best = 10f * d
+            for (old in strokes.asReversed()) {
+                if (old.layerId != activeLayerId || old.points.size < 2 || old.filled || old.brush == "Highlighter") continue
+                if (old.engine == "shape-v1" && old.points.size != 2) continue
+                for (start in listOf(true, false)) {
+                    val joint = if (start) old.points.first() else old.points.last()
+                    val x = joint.x * width
+                    val y = joint.y * documentHeight
+                    val dist = hypot(x - xy[0], y - xy[1])
+                    if (dist >= best || HeldShapeEditor.fitHeldLines(pagePixels(old.points),d)?.size != 4) continue
+                    val far = if (start) old.points.last() else old.points.first()
+                    val other = far.x * width to far.y * documentHeight
+                    val poly = EditableHeldShape.Poly(listOf(other,x to y,xy[2] to xy[3]),false)
+                    val deg = HeldShapeEditor.angleLabels(poly,1f,d).firstOrNull()?.degrees ?: continue
+                    if (deg !in 5..175) continue
+                    best = dist
+                    draft = LinePreview(floatArrayOf(x,y,xy[2],xy[3]), old, other)
+                }
+            }
+        }
+        discardLiveStroke()
+        linePreview = draft
+        postInvalidateOnAnimation()
+    }
+
+    private fun commitLinePreview(draft: LinePreview) {
+        linePreview = null
+        val xy = draft.xy
+        val pts = List(xy.size / 2) { InkPoint(xy[2*it]/width, xy[2*it+1]/documentHeight, SolidPen.EDGE) }
+        val line = makeStroke(pts).copy(engine = "shape-v1", brush = "Fineliner")
+        val ref = draft.reference
+        val base = if (ref == null || ref.points.size == 2) strokes else strokes.map {
+            if (it != ref) it else it.copy(engine = "shape-v1", brush = "Fineliner",
+                points = listOf(it.points.first(),it.points.last()).map { p -> p.copy(pressure = SolidPen.EDGE) })
+        }
+        onStrokeStarted?.invoke(line.id, segmentStartedAt)
+        strokes = base + line
+        onStrokesChanged(strokes)
+        if (fingerStroke) rememberFingerStroke(line)
+        HeldShapeEditor.fromOutline(xy)?.let { heldShapeSession = HeldShapeSession(line.id,it,ref?.id) }
+    }
+
+    private fun drawLinePreview(canvas: Canvas, draft: LinePreview) {
+        val xy = draft.xy
+        linePaint.color = activeBrush.color
+        linePaint.strokeWidth = (activeBrush.width * width / 600f).coerceAtLeast(1f)
+        for (i in 2 until xy.size step 2) canvas.drawLine(xy[i-2],xy[i-1],xy[i],xy[i+1],linePaint)
+        val vertices = List(xy.size/2) { xy[it*2] to xy[it*2+1] }
+        val sides = if (draft.other == null) vertices else listOf(draft.other) + vertices
+        if (sides.size == 3) drawHeldShapeOverlay(canvas, EditableHeldShape.Poly(sides,false), preview = true)
+    }
+
+    private var heldShapeSession: HeldShapeSession? = null
+    private var heldShapeDrag: HeldShapeDrag? = null
+    private var heldShapeReleaseTap: Offset? = null
+    private val heldAxisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val heldAngleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+    }
+
+    /** Internal for tests and verification: true while a post-snap held shape is open for handle dragging. */
+    internal val hasHeldShapeEdit: Boolean get() = heldShapeSession != null
+
+    private fun clearHeldShapeEdit() {
+        if (heldShapeSession != null || heldShapeDrag != null) {
+            heldShapeSession = null
+            heldShapeDrag = null
+            heldShapeReleaseTap = null
+            postInvalidateOnAnimation()
+        }
+    }
+
+    private fun applyHeldShapeStroke(session: HeldShapeSession, notify: Boolean) {
+        val idx = strokes.indexOfFirst { it.id == session.strokeId }
+        if (idx < 0) { clearHeldShapeEdit(); return }
+        val pts = HeldShapeEditor.toNormalizedPoints(
+            session.shape,
+            width.toFloat(),
+            documentHeight.toFloat(),
+            resources.displayMetrics.density,
+            infiniteCanvas,
+        )
+        val updated = strokes[idx].copy(points = pts)
+        strokes = strokes.toMutableList().apply { set(idx, updated) }
+        if (notify) onStrokesChanged(strokes)
+        invalidate()
+    }
+
+    private fun drawHeldShapeOverlay(canvas: Canvas, shape: EditableHeldShape, preview: Boolean = false) {
+        val d = resources.displayMetrics.density / zoomValue
+        val accent = FolioColors.Selection.toArgb()
+
+        // 1. Faint dashed cross-axis inside an oval (StarNote style).
+        if (shape is EditableHeldShape.Oval) {
+            val h = HeldShapeEditor.controlHandles(shape)
+            heldAxisPaint.color = (accent and 0x00FFFFFF) or (0xB0 shl 24)
+            heldAxisPaint.strokeWidth = 1.25f * d
+            heldAxisPaint.pathEffect = DashPathEffect(floatArrayOf(4.5f * d, 4.5f * d), 0f)
+            canvas.drawLine(h[0].first, h[0].second, h[2].first, h[2].second, heldAxisPaint)
+            canvas.drawLine(h[3].first, h[3].second, h[1].first, h[1].second, heldAxisPaint)
+        }
+
+        // 2. Real-time interior angle arc + degree label (e.g., 55°).
+        val refId = if (!preview) heldShapeSession?.referenceId else null
+        val ref = refId?.let { id -> strokes.firstOrNull { it.id == id } }
+        val measured = if (shape is EditableHeldShape.Segment && ref != null && ref.points.size == 2) {
+            val ends = ref.points.map { it.x * width to it.y * documentHeight }
+            if (ends.any { hypot(it.first - shape.ax,it.second - shape.ay) < 2*d })
+                EditableHeldShape.Poly(listOf(ends.maxBy { hypot(it.first-shape.ax,it.second-shape.ay) },
+                    shape.ax to shape.ay, shape.bx to shape.by),false) else shape
+        } else shape
+        val angles = HeldShapeEditor.angleLabels(measured, zoomValue, resources.displayMetrics.density)
+        if (angles.isNotEmpty()) {
+            heldAxisPaint.color = accent
+            heldAxisPaint.strokeWidth = 1.3f * d
+            heldAxisPaint.pathEffect = null
+            heldAngleTextPaint.color = accent
+            heldAngleTextPaint.textSize = 15f * d
+            heldAngleTextPaint.setShadowLayer(2f * d, 0f, 0f, Color.WHITE)
+            val arcR = 14f * d
+            for (angle in angles) {
+                val arcRect = RectF(angle.vx - arcR, angle.vy - arcR, angle.vx + arcR, angle.vy + arcR)
+                canvas.drawArc(arcRect, angle.startAngleDeg, angle.sweepAngleDeg, false, heldAxisPaint)
+                val fm = heldAngleTextPaint.fontMetrics
+                val baseline = angle.labelY - (fm.ascent + fm.descent) / 2f
+                canvas.drawText("${angle.degrees}°", angle.labelX, baseline, heldAngleTextPaint)
+            }
+        }
+
+        if (preview) return
+        // 3. White-filled, blue-bordered circular control rings at endpoints / poles / vertices.
+        transformFrame.color = accent
+        transformFrame.strokeWidth = 2f * d
+        transformFill.color = Color.WHITE
+        val ringR = 5.5f * d
+        for ((hx, hy) in HeldShapeEditor.controlHandles(shape)) {
+            canvas.drawCircle(hx, hy, ringR, transformFill)
+            canvas.drawCircle(hx, hy, ringR, transformFrame)
+        }
+
+        // 4. Filled circular rotate button ↻ (StarNote style).
+        val (rx, ry) = HeldShapeEditor.rotateButtonPos(shape, zoomValue, resources.displayMetrics.density)
+        val rotR = 11.5f * d
+        val rotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent; style = Paint.Style.FILL }
+        canvas.drawCircle(rx, ry, rotR, rotFill)
+        canvas.save()
+        canvas.translate(rx - 7.5f * d, ry - 7.5f * d)
+        canvas.scale(15f * d / 24f, 15f * d / 24f)
+        actionIconPaint.color = Color.WHITE
+        canvas.drawPath(rotateGlyph, actionIconPaint)
+        canvas.restore()
+        actionIconPaint.color = FolioColors.Ink.toArgb()
+    }
+
+    /** Handles pen & finger touches on the active post-snap shape. Returns true if consumed. */
+    private fun handleHeldShapeTouch(event: MotionEvent): Boolean {
+        val session = heldShapeSession ?: return false
+        if (strokes.none { it.id == session.strokeId }) { clearHeldShapeEdit(); return false }
+        val action = event.actionMasked
+        val activeDrag = heldShapeDrag
+        if (activeDrag != null) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(activeDrag.pointerId)
+                    if (idx < 0) return true
+                    val p = position(event.getX(idx), event.getY(idx))
+                    session.shape = HeldShapeEditor.applyDrag(
+                        activeDrag.startShape,
+                        activeDrag.hit,
+                        activeDrag.startX,
+                        activeDrag.startY,
+                        p.x * width,
+                        p.y * documentHeight,
+                        minRadiusPx = dp(12f) / zoomValue,
+                    )
+                    applyHeldShapeStroke(session, notify = false)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                    val idx = event.actionIndex.coerceIn(0, event.pointerCount - 1)
+                    if (action == MotionEvent.ACTION_UP || event.getPointerId(idx) == activeDrag.pointerId) {
+                        heldShapeDrag = null
+                        if (session.shape != activeDrag.startShape) applyHeldShapeStroke(session, notify = true)
+                        else postInvalidateOnAnimation()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    session.shape = activeDrag.startShape
+                    heldShapeDrag = null
+                    applyHeldShapeStroke(session, notify = false)
+                }
+            }
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+        if (action == MotionEvent.ACTION_DOWN && event.pointerCount == 1 && !studying && event.flags and MotionEvent.FLAG_CANCELED == 0) {
+            val toolType = event.getToolType(0)
+            val stylus = isStylus(toolType)
+            val mouse = toolType == MotionEvent.TOOL_TYPE_MOUSE
+            val isFinger = !stylus && !mouse
+            if (toolType == MotionEvent.TOOL_TYPE_ERASER || brush.eraser) {
+                clearHeldShapeEdit()
+                return false
+            }
+            val p = position(event.getX(0), event.getY(0))
+            val px = p.x * width; val py = p.y * documentHeight
+            val hit = HeldShapeEditor.hitTest(session.shape, px, py, zoomValue, resources.displayMetrics.density, isFinger)
+            // A pen at a line end starts the next leg. Finger handles remain adjustable.
+            if (stylus && holdForShapes && session.shape is EditableHeldShape.Segment &&
+                hit.kind == HeldShapeHitKind.Handle && HeldShapeEditor.controlHandles(session.shape).any {
+                    hypot(it.first-px,it.second-py) <= dp(10f)/zoomValue
+                }) {
+                clearHeldShapeEdit()
+                return false
+            }
+            if (hit.kind != HeldShapeHitKind.None) {
+                if (!stylus) {
+                    penState?.grabbed = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                heldShapeReleaseTap = null
+                heldShapeDrag = HeldShapeDrag(event.getPointerId(0), hit, px, py, session.shape)
+                postInvalidateOnAnimation()
+                return true
+            }
+            // Outside the shape & handles:
+            when (HeldShapeEditor.routeOutsideTouch(isStylus = stylus || mouse, fingerDrawing = fingerDrawing)) {
+                HeldShapeOutsideRoute.CommitAndFallThrough -> {
+                    // Instant zero-latency commit so the very same stylus down draws the next stroke!
+                    clearHeldShapeEdit()
+                    return false
+                }
+                HeldShapeOutsideRoute.DismissOnTapOrNavigateCanvas -> {
+                    // Finger outside in scroll mode: allow scroll/pinch without losing edit handles; short tap commits & hides.
+                    heldShapeReleaseTap = Offset(event.getX(0), event.getY(0))
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
     private val shapeHold = Runnable { snapHeldShape() }
     var onPenButton: ((PenClickAction) -> Unit)? = null
     private val penButtonTracker = PenButtonTracker()
@@ -889,6 +1155,10 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     fun applyDocumentViewport(zoom: Float, x: Float) {
         val next = zoom.coerceIn(minZoom, 5f)
         if (next == zoomValue && x == panX && panY == 0f) return
+        // Keep the previously recorded DisplayList during a zoom-commit fling so frame 1 never stalls.
+        if (next != zoomValue && documentPreview?.gliding == true && pinchZoom == null) {
+            pinchZoom = zoomValue
+        }
         zoomValue = next; panX = x; panY = 0f
         val shift = documentShiftY; constrainPan(notifyViewport = false); documentShiftY = shift
         invalidate()
@@ -1050,13 +1320,17 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 if (button == null) beginObjectDrag(point, selectedOnly = true)
                 if (button != null || draggingObject) {
                     if (button == null) fingerPicked = selectedObjectId
-                    if (!documentZoom && pinchToZoomEnabled) scaler.onTouchEvent(event)
                     paperTouch.onFocus?.invoke()
                     paperTouch.begin(event, selected = true, button = button)
                     return true
                 }
             }
-            deselectObject()
+            if (fingerDrawing) deselectObject()
+        }
+        // Do not start a long-press paste timer when the finger landed on an active lasso selection.
+        if (selectedStrokeIds.isNotEmpty() && isSelectionTool() &&
+            hitTestInkSelection(point.x * width, point.y * documentHeight, isFinger = true).target != SelectionHitTarget.None) {
+            return false
         }
         if (!infiniteCanvas && (point.x !in 0f..1f || point.y !in 0f..1f)) return false
         if (fingerDrawing && (brush.eraser || (mode != CanvasMode.Write && mode != CanvasMode.Pan)) || pinPending ||
@@ -1212,29 +1486,109 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         }
     }
     /** Handles a touch while a group is selected; false lets the normal tools see it (a touch away from the group lets it go). */
+    private fun isSelectionTool(): Boolean =
+        mode == CanvasMode.Lasso || mode == CanvasMode.MoveSelection || (mode == CanvasMode.Write && !brush.eraser) || mode == CanvasMode.Shape
+
+    private fun hitTestInkSelection(px: Float, py: Float, isFinger: Boolean): SelectionHitResult {
+        val bounds = selectionBounds() ?: return SelectionHitResult(SelectionHitTarget.None)
+        if (selectedStrokeIds.isEmpty() || !isSelectionTool()) return SelectionHitResult(SelectionHitTarget.None)
+        val actions = strokeActions
+        val actionRects = selectionActionRects(bounds, actions.size, strokeBarGap).map {
+            floatArrayOf(it.left, it.top, it.right, it.bottom)
+        }
+        val connector = connect.connector()
+        val allowFrame = connector == null
+        val allowMove = connector == null || connect.holds(connector, Offset(px, py))
+        val knob = rotateKnob(bounds)
+        return LassoTouchRouter.hitTest(
+            px = px,
+            py = py,
+            left = bounds.left,
+            top = bounds.top,
+            right = bounds.right,
+            bottom = bounds.bottom,
+            actionRects = actionRects,
+            rotateX = knob.x,
+            rotateY = knob.y,
+            zoom = zoomValue,
+            density = resources.displayMetrics.density,
+            isFinger = isFinger,
+            allowTransformFrame = allowFrame,
+            allowMoveBody = allowMove,
+        )
+    }
+
+    private fun activeSelectionFingerTouch(event: MotionEvent): Boolean {
+        val pointerId = event.getPointerId(0)
+        if (event.actionMasked != MotionEvent.ACTION_DOWN) {
+            return activePointerId == pointerId && (
+                movingSelection || resizingSelection || rotatingSelection || stretchAxis != 0 ||
+                    draggingObject || draggingBlock || resizingBlock || gestureMode == CanvasMode.MoveSelection ||
+                    gestureMode == CanvasMode.Objects
+                )
+        }
+        if (width <= 0 || documentHeight <= 0) return false
+        val point = position(event.getX(0), event.getY(0))
+        val px = point.x * width
+        val py = point.y * documentHeight
+        if (selectedStrokeIds.isNotEmpty() && isSelectionTool()) {
+            val hit = hitTestInkSelection(px, py, isFinger = true)
+            if (LassoTouchRouter.routeSingleFingerDown(
+                    hasSelection = true,
+                    selectionTool = true,
+                    hitTarget = hit.target,
+                    isMoveSelectionMode = mode == CanvasMode.MoveSelection,
+                ) == FingerLassoRoute.ManipulateSelection
+            ) return true
+        }
+        val objectSelected = selectedObjectId != null || selectedBlockId != null
+        if (objectSelected && isSelectionTool() && hitsSelectedObject(px, py)) return true
+        return false
+    }
+
     private fun groupTouch(event: MotionEvent, action: Int, index: Int): Boolean {
         val members = group ?: return false
         val point = position(event.getX(index), event.getY(index))
         val px = point.x * width; val py = point.y * documentHeight
+        val isFinger = event.getToolType(index) == MotionEvent.TOOL_TYPE_FINGER
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                if (mode != CanvasMode.Lasso && mode != CanvasMode.MoveSelection &&
-                    !(touchingPasteGroup && event.getToolType(index) == MotionEvent.TOOL_TYPE_FINGER)) { group = null; return false }
+                val allowed = mode == CanvasMode.Lasso || mode == CanvasMode.MoveSelection ||
+                    (mode == CanvasMode.Write && !brush.eraser) || touchingPasteGroup
+                if (!allowed) { group = null; return false }
                 val bounds = groupBounds(members) ?: run { group = null; return false }
                 finishGesture()
-                val reach = dp(20f) / zoomValue
+                val reach = dp(if (isFinger) LassoTouchRouter.FINGER_CORNER_DP else 20f) / zoomValue
+                val rotateReach = dp(if (isFinger) LassoTouchRouter.FINGER_ROTATE_DP else 20f) / zoomValue
                 val corners = listOf(Offset(bounds.left, bounds.top), Offset(bounds.right, bounds.top), Offset(bounds.right, bounds.bottom), Offset(bounds.left, bounds.bottom))
                 val knob = Offset(bounds.centerX(), bounds.top - dp(ROTATE_HANDLE_DP) / zoomValue)
                 groupStart = Offset(px, py); groupStartBounds = bounds
+                val actionPad = if (isFinger) dp(LassoTouchRouter.FINGER_ACTION_PAD_DP) / zoomValue else 0f
+                val buttons = groupButtons(bounds)
+                val hitBtn = buttons.indexOfFirst { r ->
+                    px >= r.left - actionPad && px <= r.right + actionPad && py >= r.top - actionPad && py <= r.bottom + actionPad
+                }
                 groupGesture = when {
-                    groupButtons(bounds).indexOfFirst { it.contains(px, py) }.also { groupActionIndex = it } >= 0 -> 4
-                    hypot(px - knob.x, py - knob.y) <= reach -> { groupPivot = Offset(bounds.centerX(), bounds.centerY()); groupStartAngle = kotlin.math.atan2(py - groupPivot.y, px - groupPivot.x); 3 }
+                    hitBtn.also { groupActionIndex = it } >= 0 -> 4
+                    hypot(px - knob.x, py - knob.y) <= rotateReach -> { groupPivot = Offset(bounds.centerX(), bounds.centerY()); groupStartAngle = kotlin.math.atan2(py - groupPivot.y, px - groupPivot.x); 3 }
                     corners.indices.any { hypot(px - corners[it].x, py - corners[it].y) <= reach } -> {
-                        val grabbed = corners.indices.first { hypot(px - corners[it].x, py - corners[it].y) <= reach }
+                        val grabbed = corners.indices.minBy { hypot(px - corners[it].x, py - corners[it].y) }
                         groupPivot = corners[(grabbed + 2) % 4]; 2
                     }
                     bounds.contains(px, py) -> 1
-                    else -> { group = null; postInvalidateOnAnimation(); return false }
+                    else -> {
+                        if (isFinger && !fingerDrawing) {
+                            // Keep group selected if the finger turns into a scroll/pinch; short tap outside dismisses via releaseTap.
+                            releaseTap = Offset(event.getX(index), event.getY(index))
+                        } else {
+                            group = null; postInvalidateOnAnimation()
+                        }
+                        return false
+                    }
+                }
+                if (isFinger) {
+                    penState?.grabbed = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 groupLinks = null
                 if (groupGesture != 4) { groupBase = groupContent(); groupLinks = links(members.strokes, strokes, textContent).takeIf { !it.empty } }
@@ -1282,8 +1636,12 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     /** Pages stop at 25 %, or where a low, wide view shows the whole page; the infinite canvas zooms out far enough to see a whole large map (issue #11). */
     private val minZoom: Float get() = if (infiniteCanvas) MIN_INFINITE_ZOOM else minOf(.25f, baseZoom)
     private var pinchZoom: Float? = null
-    /** Where the page is drawn: on whole pixels at rest when drawn from a texture (not zoomed in) so ink stays crisp, and smooth sub-pixel during active pan/pinch. */
-    private fun drawnPan(pan: Float) = if (zoomValue <= 1.01f && pinchZoom == null && !panningActive) kotlin.math.round(pan) else pan
+    // Preserve the exact catch point through the next DOWN. Explicit zoom/fit
+    // operations can again pixel-align a small, stationary texture for clarity.
+    private var keepPanFraction = false
+    private fun drawnPan(pan: Float) =
+        if (!documentZoom && !keepPanFraction && zoomValue <= 1.01f && pinchZoom == null && !panningActive)
+            kotlin.math.round(pan) else pan
     val viewportCenterX: Float get() = if (width > 0) ((width / 2f - panX) / width / zoomValue).let { if (infiniteCanvas) it else it.coerceIn(0f, 1f) } else .5f
     val viewportCenterY: Float get() = if (documentHeight > 0) ((height / 2f - panY) / documentHeight / zoomValue).let { if (infiniteCanvas) it else it.coerceIn(0f, 1f) } else .5f
     /** The middle of the part of the page on the screen, in parts of the page: in the Scroll layout the view is as tall as the page, and its own middle can be off the screen. */
@@ -1294,6 +1652,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     }
     val viewportSpanY: Float get() = height.toFloat() / documentHeight / zoomValue
     fun jumpTo(x: Float, y: Float, scale: Float = zoomValue) {
+        keepPanFraction = false
         paperFling.stop(); finishGesture(); resetFrontInk(); zoomValue = scale.coerceIn(minOf(.1f, minZoom), 5f)
         panX = width / 2f - x * width * zoomValue; panY = height / 2f - y * documentHeight * zoomValue
         constrainPan(); onZoomChanged(zoomValue); invalidate()
@@ -1310,9 +1669,10 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
 
     fun flushInput() { finishGesture() }
     /** A stroke is being drawn right now. */
-    val writing: Boolean get() = activePoints.isNotEmpty()
+    val writing: Boolean get() = activePoints.isNotEmpty() || linePreview != null
 
     fun setZoom(value: Float) {
+        keepPanFraction = false
         paperFling.stop(); finishGesture(); resetFrontInk()
         val old = zoomValue
         zoomValue = value.coerceIn(minZoom, 5f)
@@ -1322,6 +1682,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         constrainPan(); onZoomChanged(zoomValue); postInvalidateOnAnimation()
     }
     fun resetViewport() {
+        keepPanFraction = false
         paperFling.stop(); finishGesture(); resetFrontInk()
         manuallyPlaced = false
         zoomValue = baseZoom; panX = 0f; panY = 0f
@@ -1430,7 +1791,8 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         layers.lastOrNull { it.visible }?.id == activeLayerId && texts.none { it.layerId == activeLayerId }
 
     override fun onAttachedToWindow() {
-        super.onAttachedToWindow(); documentPreview?.attach(this); loadImages()
+        super.onAttachedToWindow()
+        HighRefreshRate.voteView(this); documentPreview?.attach(this); loadImages()
         keepPenKeys()
         // Not on Mali GPUs before Android 14: the layer's surface made libhwui abort (LowLatencyInk).
         if (Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated && LowLatencyInk.safe(context)) {
@@ -1451,6 +1813,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             // measured slot. A late slot layout is not a pen lift (or a CANCEL).
             val slotOnly = documentZoom && w == oldw && documentAspect > 0f
             if (!slotOnly || !writing) finishGesture()
+            if (w != oldw) clearHeldShapeEdit()
             if (documentZoom && w == oldw) settleFrontInkForViewport() else resetFrontInk()
         }
         super.onSizeChanged(w, h, oldw, oldh)
@@ -1526,7 +1889,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             val commands = pageCommands ?: CompletedInkPageCache().also { pageCommands = it }
             // What the screen shows, in page pixels; not given during a pinch, which only scales the picture it started from.
             val visible = if (pinchZoom != null) null else visibleRect.apply {
-                set(-panX / zoomValue, -panY / zoomValue, (width - panX) / zoomValue, (height - panY) / zoomValue)
+                set(-paperLeft / visualZoom, -panY / zoomValue, (width - paperLeft) / visualZoom, (height - panY) / zoomValue)
             }
             val recorded = pinchZoom ?: zoomValue
             commands.draw(canvas, page, contentRevision, width, documentHeight, recorded, imageBitmaps, context.filesDir,
@@ -1560,6 +1923,10 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         spelling.draw(canvas, width, documentHeight, zoomValue)
         coachPainter?.draw(canvas, width.toFloat(), documentHeight.toFloat(), zoomValue, this)
         selectionBounds()?.let { drawTransformBox(canvas, it) }
+        linePreview?.let { drawLinePreview(canvas, it) }
+        heldShapeSession?.let { session ->
+            if (strokes.any { it.id == session.strokeId }) drawHeldShapeOverlay(canvas, session.shape)
+        }
         blockContent.firstOrNull { it.id == selectedBlockId }?.let { block ->
             val bounds = blockBounds(block)
             // Notes and tables use the same frame and bar as other objects (no rotation).
@@ -1704,7 +2071,7 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     }
 
     private fun handlePageInput(event: MotionEvent): Boolean {
-        if (!documentZoom && !infiniteCanvas) paperFling.sample(event)
+        if (!documentZoom) paperFling.sample(event)
         val penTouching = (0 until event.pointerCount).any { isStylus(event.getToolType(it)) }
         if (paperTouch.tracking) paperTouch.observe(event, penTouching, ::abortGesture)
         if (touchingPasteGroup && groupGesture != 0 && (penTouching || event.pointerCount > 1 ||
@@ -1745,11 +2112,6 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
             else { palmGesture = false; palmLockedToLift = false }
             if (multitouch || pinchZoom != null || pageDragging || fingerSwipeActive) {
                 removeCallbacks(pinchSettleRunnable)
-                if (infiniteCanvas) {
-                    val cancel = MotionEvent.obtainNoHistory(event)
-                    cancel.action = MotionEvent.ACTION_CANCEL
-                    try { scaler.onTouchEvent(cancel) } finally { cancel.recycle() }
-                }
                 pinchZoom = null
                 abortGesture()
                 if (penState == null) onVerticalFingerScrollEnd?.invoke()
@@ -1775,14 +2137,31 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             palmGesture = false; palmLockedToLift = false
         }
+        if (handleCrossPaneDragEvent(event)) return true
         if (paperTouch.grabbed && paperTouch.handle(event, { moveObject(paperPosition(event.x, event.y)) }) { button ->
-                if (!documentZoom && pinchToZoomEnabled) scaler.onTouchEvent(event)
                 publishObjects()
                 if (button != null && objectButtonAt(paperPosition(event.x, event.y)) == button) applyObjectAction(button)
             }) return true
         if (studying && handleCoverTap(event)) return true
-        if (touchingPasteGroup && !studying && !penTouching && event.pointerCount == 1 &&
+        if (heldShapeSession != null) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_UP -> if (heldShapeReleaseTap != null) {
+                    val shouldDismiss = !fingerSwipeActive && !pageDragging && !horizontalSwipeConsumed &&
+                        penState?.scrolled != true && penState?.navigating != true
+                    heldShapeReleaseTap = null
+                    if (shouldDismiss) clearHeldShapeEdit()
+                }
+                MotionEvent.ACTION_MOVE -> heldShapeReleaseTap?.let {
+                    if (hypot(event.x - it.x, event.y - it.y) > ViewConfiguration.get(context).scaledTouchSlop ||
+                        penState?.scrolled == true || penState?.navigating == true) heldShapeReleaseTap = null
+                }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> heldShapeReleaseTap = null
+            }
+            if (handleHeldShapeTouch(event)) return true
+        }
+        if (group != null && !studying && !penTouching && event.pointerCount == 1 &&
             event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && event.flags and MotionEvent.FLAG_CANCELED == 0 &&
+            (touchingPasteGroup || isSelectionTool()) &&
             groupTouch(event, event.actionMasked, 0)) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 penState?.grabbed = true
@@ -1793,8 +2172,21 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (spelling.touch(event) { if (selectedStrokeIds.isEmpty() && selectedObjectId == null && !(mode == CanvasMode.Write && isStylus(event.getToolType(0)))) position(event.x, event.y).let { spelling.at(it.x, it.y, width, documentHeight, zoomValue) } else null }) return true
         if (ruler.visible && handleRulerTouch(event)) { penState?.grabbed = true; return true }
         when (event.actionMasked) {
-            MotionEvent.ACTION_UP -> if (releaseTap != null) { releaseTap = null; selectedStrokeIds = emptySet(); onSelectionChanged(emptySet()) }
-            MotionEvent.ACTION_MOVE -> releaseTap?.let { if (hypot(event.x - it.x, event.y - it.y) > ViewConfiguration.get(context).scaledTouchSlop) releaseTap = null }
+            MotionEvent.ACTION_UP -> if (releaseTap != null) {
+                val shouldClear = !fingerSwipeActive && !pageDragging && !horizontalSwipeConsumed &&
+                    penState?.scrolled != true && penState?.navigating != true
+                releaseTap = null
+                if (shouldClear) {
+                    if (selectedStrokeIds.isNotEmpty()) { selectedStrokeIds = emptySet(); onSelectionChanged(emptySet()) }
+                    if (group != null) group = null
+                    if (selectedObjectId != null || selectedBlockId != null) deselectObject()
+                    postInvalidateOnAnimation()
+                }
+            }
+            MotionEvent.ACTION_MOVE -> releaseTap?.let {
+                if (hypot(event.x - it.x, event.y - it.y) > ViewConfiguration.get(context).scaledTouchSlop ||
+                    penState?.scrolled == true || penState?.navigating == true) releaseTap = null
+            }
             else -> releaseTap = null
         }
         if (connect.touch(event, group == null && !studying && connectMode)) return true
@@ -1927,10 +2319,14 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 else -> coachTapStep = null
             }
         } else coachTapStep = null
-        if (singleFingerVerticalSwipe && !multitouch && event.pointerCount == 1 && !isStylus(firstToolType) && !firstPointerIsMouse) {
+        if (singleFingerVerticalSwipe && !multitouch && event.pointerCount == 1 && !isStylus(firstToolType) && !firstPointerIsMouse &&
+            !activeSelectionFingerTouch(event)) {
             val curRawY = rawY(event, 0)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (!fingerDrawing && isSelectionTool() && (selectedStrokeIds.isNotEmpty() || group != null || selectedObjectId != null || selectedBlockId != null)) {
+                        releaseTap = Offset(event.x, event.y)
+                    }
                     fingerSwipeStartY = curRawY; fingerSwipeLastY = curRawY; fingerSwipeActive = false
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1961,7 +2357,6 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         }
         // Finger gestures navigate only. A palm landing beside an active pen must not move the page.
         if (penDown) onPenDown?.invoke()
-        if (infiniteCanvas && !penTouching && pinchToZoomEnabled) scaler.onTouchEvent(event)
         if (!penTouching && event.pointerCount > 1) {
             if (!multitouch) {
                 // The two fingers of a pinch never land together. A finger that had barely moved, or had only just landed, when the
@@ -1977,29 +2372,32 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
                     val skip = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) event.actionIndex else -1
                     previousMultiRawFocus = multiTouchRawFocus(event, skip)
+                pinchOriginX.reset()
+                pinchOriginY.reset()
                     if (event.pointerCount - (if (skip < 0) 0 else 1) == 2) {
                         val a = if (skip == 0) 1 else 0
                         val b = if (skip in 0..1) 2 else 1
-                        pinchSpan.reset(hypot(rawX(event, a) - rawX(event, b), rawY(event, a) - rawY(event, b)), zoomValue)
+                        pinchSpan.reset(hypot(rawX(event, a) - rawX(event, b), rawY(event, a) - rawY(event, b)), zoomValue, previousMultiRawFocus.x, previousMultiRawFocus.y)
                     }
                 }
                 MotionEvent.ACTION_MOVE -> if (!documentZoom && penState == null) {
-                    val next = if (!infiniteCanvas && event.pointerCount == 2 && pinchToZoomEnabled)
+                    val focus = multiTouchRawFocus(event)
+                    val next = if (event.pointerCount == 2 && pinchToZoomEnabled)
                         pinchSpan.zoom(hypot(rawX(event, 0) - rawX(event, 1), rawY(event, 0) - rawY(event, 1)),
-                            ViewConfiguration.get(context).scaledTouchSlop.toFloat(), minZoom, 5f) else null
-                    movePaper(event, next ?: zoomValue)
+                            ViewConfiguration.get(context).scaledTouchSlop.toFloat(), minZoom, 5f, focus.x, focus.y) else null
+                    movePaper(event, next ?: zoomValue, focus)
                 }
             }
             return true
         }
         if (multitouch) {
             // The survivor is still navigating, regardless of pointer id or the finger-writing setting.
-            if (event.actionMasked == MotionEvent.ACTION_MOVE && !documentZoom && !infiniteCanvas) movePaper(event, zoomValue)
+            if (event.actionMasked == MotionEvent.ACTION_MOVE && !documentZoom) movePaper(event, zoomValue)
             if (event.actionMasked == MotionEvent.ACTION_UP) {
                 multitouch = false; panningActive = false
-                if (pinchZoom != null) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
+                if (!documentZoom) paperFling.release(event.eventTime)
+                if (pinchZoom != null && !paperFling.active) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
                 notifyZoom(force = true); onViewportChanged?.invoke()
-                if (!documentZoom && !infiniteCanvas) paperFling.release(event.eventTime)
                 postInvalidateOnAnimation()
             }
             return true
@@ -2027,48 +2425,45 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 val point = position(event.getX(index), event.getY(index))
                 val bounds = selectionBounds()
                 // The eraser never grabs a selection: a just-drawn shape stays selected and must still be erasable.
-                val selectionTool = mode == CanvasMode.Lasso || mode == CanvasMode.MoveSelection || (mode == CanvasMode.Write && !brush.eraser) || mode == CanvasMode.Shape
+                val selectionTool = isSelectionTool()
                 val px = point.x * width; val py = point.y * documentHeight
-                // A fixed 30dp hit radius can cover the entire selection on a dense
-                // display. Keep a central drag region even for small/flat shapes.
-                val threshold = minOf(dp(30f) / zoomValue,
-                    bounds?.let { minOf(it.width(), it.height()) * .3f } ?: Float.MAX_VALUE)
-                if (selectionTool && bounds != null && selectedStrokeIds.isNotEmpty()) {
-                    val actions = strokeActions
-                    val action = selectionActionRects(bounds, actions.size, strokeBarGap).indexOfFirst { it.contains(px, py) }
-                    if (action >= 0) { applySelectionAction(actions[action]); return true }
+                val isFingerTouch = !stylus && !mouse
+                val inkHit = hitTestInkSelection(px, py, isFinger = isFingerTouch)
+                if (inkHit.target == SelectionHitTarget.ActionButton && inkHit.actionIndex >= 0) {
+                    if (!stylus) {
+                        penState?.grabbed = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    applySelectionAction(strokeActions[inkHit.actionIndex])
+                    return true
                 }
                 val handles = bounds?.let { b -> listOf(
                     Offset(b.left, b.top) to Offset(b.right, b.bottom), Offset(b.right, b.top) to Offset(b.left, b.bottom),
                     Offset(b.right, b.bottom) to Offset(b.left, b.top), Offset(b.left, b.bottom) to Offset(b.right, b.top),
                 ) }.orEmpty()
-                val handle = handles.minByOrNull { (corner, _) -> hypot(px - corner.x, py - corner.y) }
-                // A connector has only its two ends: its size comes from the shapes it joins.
-                val frame = selectionTool && connect.connector() == null
-                resizingSelection = frame && handle != null && hypot(px - handle.first.x, py - handle.first.y) <= threshold
-                if (resizingSelection && handle != null) {
+                resizingSelection = inkHit.target == SelectionHitTarget.CornerResize && inkHit.cornerIndex in handles.indices
+                if (resizingSelection && bounds != null) {
+                    val handle = handles[inkHit.cornerIndex]
                     // Handles sit outside the ink; keep the opposite content corner fixed.
                     resizePivot = Offset(
-                        if (handle.second.x < bounds!!.centerX()) bounds.left + 8f else bounds.right - 8f,
+                        if (handle.second.x < bounds.centerX()) bounds.left + 8f else bounds.right - 8f,
                         if (handle.second.y < bounds.centerY()) bounds.top + 8f else bounds.bottom - 8f)
                     resizeVector = Offset(px - resizePivot.x, py - resizePivot.y)
                 }
-                val rotateHandle = bounds?.let(::rotateKnob)
-                rotatingSelection = frame && !resizingSelection && rotateHandle != null &&
-                    hypot(px - rotateHandle.x, py - rotateHandle.y) <= dp(20f) / zoomValue
+                rotatingSelection = inkHit.target == SelectionHitTarget.RotateKnob && bounds != null
                 if (rotatingSelection && bounds != null) {
                     rotatePivot = Offset(bounds.centerX(), bounds.centerY())
                     rotateStartAngle = kotlin.math.atan2(py - rotatePivot.y, px - rotatePivot.x)
                 }
-                if (frame && bounds != null && !resizingSelection && !rotatingSelection) {
-                    val reach = dp(24f) / zoomValue
-                    // The middle always moves: on a small or flat selection (one written line) the side grips would cover it.
-                    val middle = RectF(bounds).apply { inset(minOf(reach, bounds.width() * .3f), minOf(reach, bounds.height() * .3f)) }
-                    if (!middle.contains(px, py)) when {
-                        hypot(px - bounds.left, py - bounds.centerY()) <= reach -> { stretchAxis = 1; stretchPivot = bounds.right - 8f; stretchStart = px }
-                        hypot(px - bounds.right, py - bounds.centerY()) <= reach -> { stretchAxis = 1; stretchPivot = bounds.left + 8f; stretchStart = px }
-                        hypot(px - bounds.centerX(), py - bounds.top) <= reach -> { stretchAxis = 2; stretchPivot = bounds.bottom - 8f; stretchStart = py }
-                        hypot(px - bounds.centerX(), py - bounds.bottom) <= reach -> { stretchAxis = 2; stretchPivot = bounds.top + 8f; stretchStart = py }
+                stretchAxis = 0
+                if (inkHit.target == SelectionHitTarget.SideStretch && bounds != null) {
+                    stretchAxis = inkHit.stretchAxis
+                    if (stretchAxis == 1) {
+                        stretchPivot = if (inkHit.stretchSide < 0) bounds.right - 8f else bounds.left + 8f
+                        stretchStart = px
+                    } else if (stretchAxis == 2) {
+                        stretchPivot = if (inkHit.stretchSide < 0) bounds.bottom - 8f else bounds.top + 8f
+                        stretchStart = py
                     }
                 }
                 // Like a selected shape: a selected sticker, note, image or text is grabbed in any tool;
@@ -2076,18 +2471,22 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 val objectSelected = selectedObjectId != null || selectedBlockId != null
                 val penWrites = stylus && mode == CanvasMode.Write && selectedObjectId != null && selectedObjectId == fingerPicked
                 val objectGrab = objectSelected && !penWrites && mode != CanvasMode.Objects && selectionTool && hitsSelectedObject(px, py)
-                if (objectSelected && mode != CanvasMode.Objects && !objectGrab) deselectObject()
+                if (objectSelected && mode != CanvasMode.Objects && !objectGrab && (stylus || mouse || fingerDrawing)) deselectObject()
                 if (objectGrab) { resizingSelection = false; rotatingSelection = false; stretchAxis = 0 }
                 // The box around an arrow with corners is mostly empty paper: an arrow is held by its line or its words.
                 val connector = connect.connector()
-                val onSelection = bounds?.contains(px, py) == true && (connector == null || connect.holds(connector, Offset(px, py)))
-                if (!stylus && (objectGrab || (selectionTool && selectedStrokeIds.isNotEmpty() && onSelection) || resizingSelection || rotatingSelection || stretchAxis != 0)) penState?.grabbed = true
+                val onSelection = inkHit.target == SelectionHitTarget.MoveBody
                 val selectionDrag = !objectGrab && selectedStrokeIds.isNotEmpty() && selectionTool &&
                     (resizingSelection || rotatingSelection || stretchAxis != 0 || mode == CanvasMode.MoveSelection || onSelection)
+                if (!stylus && (objectGrab || selectionDrag)) {
+                    penState?.grabbed = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
                 // With finger writing off, one finger swipes the page in every tool where a finger can't draw anyway
                 // (the eraser, lasso, shapes and fill too), unless it is grabbing a selection or an object.
-                // A finger that does not draw still lets go of a shape or an arrow with a tap beside it.
-                if (!stylus && !mouse && !fingerDrawing && !selectionDrag && !objectGrab && selectionTool && (connector != null || connect.shape() != null))
+                // A short tap outside an active selection or object dismisses it, while dragging scrolls/pans without losing it.
+                if (isFingerTouch && !fingerDrawing && !selectionDrag && !objectGrab && selectionTool &&
+                    (selectedStrokeIds.isNotEmpty() || group != null || objectSelected))
                     releaseTap = Offset(event.getX(index), event.getY(index))
                 val swipeMode = mode == CanvasMode.Write || mode == CanvasMode.Lasso || mode == CanvasMode.Shape || mode == CanvasMode.Fill
                 val pageSwipeGesture = !freePan && singlePageFingerSwipeEnabled && !fingerDrawing && swipeMode &&
@@ -2238,9 +2637,9 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
                 // ACTION_UP coordinates may jump while the pen leaves proximity; never append them.
                 finishGesture()
                 if (wasPan) {
-                    if (!documentZoom && !infiniteCanvas && !pageDragging && !horizontalSwipeTracking)
+                    if (!documentZoom && !pageDragging && !horizontalSwipeTracking)
                         paperFling.release(event.eventTime)
-                    if (pinchZoom != null) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
+                    if (pinchZoom != null && !paperFling.active) { removeCallbacks(pinchSettleRunnable); postDelayed(pinchSettleRunnable, PINCH_SETTLE_MS) }
                     notifyZoom(force = true); onViewportChanged?.invoke()
                 }
                 horizontalSwipeTracking = false; horizontalSwipeConsumed = false; endPageDrag(true)
@@ -2286,15 +2685,15 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         return super.onHoverEvent(event)
     }
     private fun isStylus(type: Int) = type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER
-    private fun movePaper(event: MotionEvent, next: Float) {
-        val focus = multiTouchRawFocus(event)
+    private fun movePaper(event: MotionEvent, next: Float, focus: Offset = multiTouchRawFocus(event)) {
         val local = focus + Offset(event.x - event.rawX, event.y - event.rawY)
         val from = local - (focus - previousMultiRawFocus)
         previousMultiRawFocus = focus
         val factor = next / zoomValue
+        if (factor != 1f) keepPanFraction = false
         if (factor != 1f && pinchZoom == null) pinchZoom = zoomValue
-        panX = projectAxis(panX, from.x, local.x, factor)
-        panY = projectAxis(panY, from.y, local.y, factor)
+        panX = pinchOriginX.project(panX, from.x, local.x, factor)
+        panY = pinchOriginY.project(panY, from.y, local.y, factor)
         zoomValue = next
         constrainPan(notifyViewport = false)
         invalidate()
@@ -2351,6 +2750,21 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (zeroPressureContact && raw > 0f) zeroPressureContact = false
         val effectiveRaw = if (zeroPressureContact && raw == 0f) ZERO_PRESSURE_FALLBACK else raw
         val acceptedContact = isFirmStylusContact(raw, threshold, isDown = false, zeroPressureGesture = zeroPressureContact)
+        linePreview?.let { draft ->
+            if (acceptedContact && point.x.isFinite() && point.y.isFinite() &&
+                (infiniteCanvas || (point.x in 0f..1f && point.y in 0f..1f))) {
+                val xy = draft.xy
+                val j = xy.size - 2
+                val x = point.x * width
+                val y = point.y * documentHeight
+                if (hypot(x-xy[j],y-xy[j+1]) > dp(2f)/zoomValue && hypot(x-xy[j-2],y-xy[j-1]) > dp(23f)/zoomValue) {
+                    xy[j] = x
+                    xy[j+1] = y
+                    postInvalidateOnAnimation()
+                }
+            }
+            return
+        }
         if (!light && holdLight(point, effectiveRaw, eventTime, rawTilt)) return
         val drawingContact = gestureMode == CanvasMode.Write || gestureMode == CanvasMode.Shape
         if (!drawingContact && !acceptedContact) {
@@ -2794,18 +3208,30 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
         if (activePointerId == MotionEvent.INVALID_POINTER_ID || gestureMode != CanvasMode.Write || activeBrush.eraser || activePoints.isEmpty()) return
         val drawn = pagePixels(activePoints)
         val arrow = if (activeBrush.name == "Highlighter") null else recognizeArrow(drawn, dp(SHAPE_MIN_DP) / zoomValue)
+        if (arrow == null && activeBrush.name != "Highlighter") {
+            val d = dp(1f) / zoomValue
+            HeldShapeEditor.fitHeldLines(drawn, d)?.let { startLinePreview(it,d); return }
+        }
         val outline = arrow ?: recognizeShape(drawn, dp(SHAPE_MIN_DP) / zoomValue) ?: return
         // A highlighter stays a highlighter: a line keeps its colour and width, made straight; other shapes stay ink.
         if (activeBrush.name == "Highlighter" && outline.size != 4) return
         val pressures = activePoints.map { it.pressure }
         discardLiveStroke()
         val points = List(outline.size / 2) { InkPoint(outline[it * 2] / width, outline[it * 2 + 1] / documentHeight, SolidPen.EDGE) }
-        val shape = if (activeBrush.name == "Highlighter") highlighterLine(outline, pressures.average().toFloat())
+        val isHighlighter = activeBrush.name == "Highlighter"
+        val avgPressure = pressures.average().toFloat()
+        val shape = if (isHighlighter) highlighterLine(outline, avgPressure)
             else if (arrow != null) heldArrow(arrow) else makeStroke(points).copy(engine = "shape-v1", brush = "Fineliner")
         onStrokeStarted?.invoke(shape.id, segmentStartedAt.takeIf { it > 0L } ?: android.os.SystemClock.uptimeMillis())
         strokes = strokes + shape; onStrokesChanged(strokes)
         if (fingerStroke) rememberFingerStroke(shape)
-        // The gesture is over: further movement before the pen lifts draws nothing.
+        // Enter StarNote-style post-snap editable mode so endpoints, axes, vertices and rotation stay adjustable.
+        HeldShapeEditor.fromOutline(outline, isArrow = arrow != null, isHighlighter = isHighlighter, highlighterPressure = avgPressure)?.let { editable ->
+            heldShapeSession = HeldShapeSession(shape.id, editable)
+            heldShapeDrag = null
+            heldShapeReleaseTap = null
+        }
+        // The stroke itself is done: lifting the pen leaves the snapped shape clean and ready for handle edits.
         finishGesture()
     }
     /** The Shapes tool's own arrow along [line] (page pixels), holding the shapes it starts or ends at, as if drawn with that tool. */
@@ -2838,35 +3264,116 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     }
     /** Erases the ink a scribble crosses out; false when [stroke] is not a scribble over anything, so it is ink. */
     private fun scribbleOut(stroke: InkStroke): Boolean {
-        if (!scribbleErases || stroke.brush !in SCRIBBLE_PENS) return false
-        val scribble = pagePixels(stroke.points)
-        if (!isScribble(scribble, dp(SCRIBBLE_MIN_DP) / zoomValue)) return false
-        val tolerance = dp(6f) / zoomValue
-        val box = stroke.bounds
-        val crossed = strokeIndex.near(strokes, box.left, box.top, box.right, box.bottom, tolerance / minOf(width, documentHeight).coerceAtLeast(1))
-            .filter { canErase(it) && crossesOut(scribble, pagePixels(it.points), tolerance) }.map { it.id }.toSet()
-        // Text too, such as the lines Live Beautify makes from handwriting: a scribble over a line of it strikes it out.
-        val crossedTexts = textContent.filter { text ->
-            editable(text.layerId) && (!eraseActiveLayerOnly || text.layerId == activeLayerId) &&
-                textPageBounds(text).let { box -> scribbleCoversBox(scribble, box.left, box.top, box.right, box.bottom, dp(6f) / zoomValue) }
-        }.map { it.id }.toSet()
-        if (crossed.isEmpty() && crossedTexts.isEmpty()) return false
+        val result = scribbleEraseDetector.detect(
+            candidateStroke = stroke,
+            existingStrokes = strokes,
+            pageWidthPx = width.toFloat(),
+            pageHeightPx = documentHeight.toFloat(),
+            density = resources.displayMetrics.density,
+            zoom = zoomValue,
+            enabled = scribbleErases,
+            isRulerGuided = ruler.visible && rulerSnapSide != 0,
+            isPerfectedShape = false,
+            editable = ::canErase,
+        ) ?: return false
+        val crossed = result.erasedStrokeIds.toSet()
         discardLiveStroke()
         strokes = strokes.filterNot { it.id in crossed }
-        if (crossedTexts.isEmpty()) onStrokesChanged(strokes)
-        else {
-            // One change for ink and text together, so it is one undo step.
-            textContent = textContent.filterNot { it.id in crossedTexts }; contentChanged()
-            onGroupChanged(strokes, textContent, imageContent, blockContent)
-        }
+        onStrokesChanged(strokes)
         onScribbleErased()
         return true
     }
+
+    /** Maps window-space pixel coordinates into this page's normalized coordinate space for [CrossPaneDragCoordinator]. */
+    internal fun windowToPagePoint(windowX: Float, windowY: Float): PagePoint? {
+        if (!isAttachedToWindow || width <= 0 || documentHeight <= 0) return null
+        val loc = IntArray(2)
+        getLocationInWindow(loc)
+        val p = paperPosition(windowX - loc[0], windowY - loc[1])
+        return PagePoint(p.x, p.y)
+    }
+
+    /**
+     * Promotes an active selected-image or lasso-stroke drag into [CrossPaneDragCoordinator]
+     * the instant the pointer crosses outside this pane's bounds into an adjacent split pane.
+     */
+    private fun handleCrossPaneDragEvent(event: MotionEvent): Boolean {
+        val coordinator = crossPaneDragCoordinator ?: return false
+        val sourceId = crossPaneId ?: return false
+        if (!crossPaneDragActive && (event.actionMasked != MotionEvent.ACTION_MOVE ||
+                (!draggingObject && !movingSelection) || coordinator.registeredPaneIds().size < 2)) return false
+        val loc = IntArray(2).also(::getLocationInWindow)
+        val winX = loc[0] + event.x
+        val winY = loc[1] + event.y
+
+        if (crossPaneDragActive) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> coordinator.updateDrag(winX, winY)
+                MotionEvent.ACTION_UP -> {
+                    crossPaneDragActive = false
+                    if (event.flags and MotionEvent.FLAG_CANCELED != 0) coordinator.cancelDrag() else coordinator.endDrag(winX, winY)
+                }
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    crossPaneDragActive = false
+                    coordinator.cancelDrag()
+                }
+            }
+            return true
+        }
+
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) return false
+        if (coordinator.findTargetPane(winX, winY, sourceId) == null) return false
+
+        // 1. Selected image sticker dragged across the seam
+        if (draggingObject && !selectedObjectIsText && !rotatingObject && objectHandle < 0 && selectedObjectId != null) {
+            val baseImages = objectsBaseline?.second ?: images
+            val img = baseImages.firstOrNull { it.id == selectedObjectId && editable(it.layerId) } ?: return false
+            if (img.isPaperBackdrop()) return false
+            val payload = CrossPanePayload.Image.fromInkImage(img, pageShape)
+            abortGesture()
+            coordinator.startDrag(
+                sourcePaneId = sourceId,
+                payload = payload,
+                startWindowX = winX,
+                startWindowY = winY,
+                previewWidthPx = (img.width * width * zoomValue).coerceIn(dp(64f), dp(180f)),
+                previewHeightPx = (img.height * documentHeight * zoomValue).coerceIn(dp(48f), dp(140f)),
+                mode = CrossPaneTransferMode.Copy,
+                label = "拖入此栏复制图片",
+            )
+            crossPaneDragActive = true
+            return true
+        }
+
+        // 2. Lasso-selected strokes dragged across the seam
+        if (movingSelection && !resizingSelection && !rotatingSelection && stretchAxis == 0 && selectedStrokeIds.isNotEmpty()) {
+            val baseStrokes = dragBaseline ?: strokes
+            val picked = baseStrokes.filter { it.id in selectedStrokeIds && editable(it.layerId) }
+            if (picked.isEmpty()) return false
+            val payload = CrossPanePayload.Strokes.fromSelection(picked, pageShape)
+            abortGesture()
+            coordinator.startDrag(
+                sourcePaneId = sourceId,
+                payload = payload,
+                startWindowX = winX,
+                startWindowY = winY,
+                previewWidthPx = (payload.selectionWidth * width * zoomValue).coerceIn(dp(72f), dp(180f)),
+                previewHeightPx = (payload.selectionHeight * documentHeight * zoomValue).coerceIn(dp(48f), dp(140f)),
+                mode = CrossPaneTransferMode.Copy,
+                label = "拖入此栏复制 ${picked.size} 笔",
+            )
+            crossPaneDragActive = true
+            return true
+        }
+
+        return false
+    }
     private fun commitSegment() {
+        linePreview?.let { commitLinePreview(it); return }
         if (activePoints.isNotEmpty()) {
             val started = segmentStartedAt.takeIf { it > 0L } ?: android.os.SystemClock.uptimeMillis()
             val committed = makeStroke(activePoints.toList())
-            if (scribbleOut(committed)) return
+            if (scribbleErases && scribbleOut(committed)) return
             straightHighlight(committed)?.let { straight ->
                 discardLiveStroke()
                 onStrokeStarted?.invoke(straight.id, started)
@@ -3102,14 +3609,25 @@ internal class InkCanvasView(context: Context, onChanged: (List<InkStroke>) -> U
     private fun selectionActionRects(b: RectF, count: Int, below: Float = 16f): List<RectF> {
         val d = resources.displayMetrics.density / zoomValue
         val gap = 2f * d
-        // A long bar shrinks and shifts to stay inside what is on screen (narrow phones, selections near an edge).
+        // A long bar shrinks and shifts to stay inside what is on screen (narrow phones, dual-pane, zoomed selections).
         val visibleLeft = -panX / zoomValue + 6f * d
         val visibleRight = (width - panX) / zoomValue - 6f * d
         val size = minOf(36f * d, (visibleRight - visibleLeft - (count - 1) * gap) / count).coerceAtLeast(24f * d)
         val total = count * size + (count - 1) * gap
+        val shown = Rect()
+        val hasVisible = isAttachedToWindow && getLocalVisibleRect(shown) && shown.height() > 0
+        val visibleTop = if (hasVisible) ((shown.top - panY) / zoomValue + 6f * d) else 0f
+        val visibleBottom = if (hasVisible) ((shown.bottom - panY) / zoomValue - 6f * d) else documentHeight.toFloat()
+        val maxBottom = if (infiniteCanvas) visibleBottom else minOf(documentHeight.toFloat(), visibleBottom)
         var top = b.bottom + below * d
-        // Near the bottom of a page, show the bar above the rotation knob instead.
-        if (!infiniteCanvas && top + size > documentHeight) top = (b.top - ROTATE_HANDLE_DP * d - 24f * d - size).coerceAtLeast(0f)
+        // Near the bottom of the page or viewport, show the bar above the rotation knob instead.
+        if (top + size > maxBottom) {
+            top = (b.top - ROTATE_HANDLE_DP * d - 24f * d - size).coerceAtLeast(if (infiniteCanvas) visibleTop else maxOf(0f, visibleTop))
+        }
+        val minTop = if (infiniteCanvas) visibleTop else maxOf(0f, visibleTop)
+        if (top + size > maxBottom && maxBottom - size >= minTop) {
+            top = (maxBottom - size).coerceAtLeast(minTop)
+        }
         val left = (b.centerX() - total / 2).coerceIn(visibleLeft, maxOf(visibleLeft, visibleRight - total))
         return (0 until count).map { RectF(left + it * (size + gap), top, left + it * (size + gap) + size, top + size) }
     }

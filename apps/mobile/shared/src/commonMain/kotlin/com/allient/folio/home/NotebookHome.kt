@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,14 +28,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,9 +47,10 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import com.allient.folio.InfinitePaper
 import com.allient.folio.LucideGlyph
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -73,7 +78,7 @@ private val Ink: Color get() = HomeInk
 private val Muted: Color get() = HomeMuted
 private val Line: Color get() = HomeLine
 /** The name of the feature, the same in every language. */
-const val FOLIO_DROP = "FolioDrop"
+const val FOLIO_DROP = "Moxue Drop"
 private enum class HomeView { Home, Recent, Favorites }
 internal enum class Symbol(val icon: ImageVector) {
     Trash(Lucide.Trash2), Copy(Lucide.Copy), Rename(Lucide.PencilLine), Share(Lucide.Share2), Folder(Lucide.Folder),
@@ -138,6 +143,7 @@ fun NotebookHome(
     books: List<HomeBook> = emptyList(),
     bookCover: @Composable (String, Modifier) -> Unit = { _, _ -> },
     onOpenBook: (String) -> Unit = {}, onImportBook: (String?) -> Unit = {}, onImportPdfNotebook: (String?) -> Unit = {},
+    onImportPhotos: ((String?) -> Unit)? = null,
     /** Live boards (the Live tab). The tab is hidden when [onOpenBoard] is null. */
     boards: List<HomeBoard> = emptyList(),
     boardPreview: @Composable (String, Modifier) -> Unit = { _, _ -> },
@@ -215,9 +221,14 @@ fun NotebookHome(
     var creating by remember { mutableStateOf(false) }
     // Resolved when shown, so the message is in the current app language.
     var notice by remember { mutableStateOf<(@Composable () -> String)?>(null) }
+    val dragState = rememberHomeCardDragState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     val exitSelection = { selecting = false; selected = emptySet() }
-    DisposableEffect(screen, folderId, searchMode, tag, drawerOpen, selecting, view, dragArmedId) {
+    DisposableEffect(screen, folderId, searchMode, tag, drawerOpen, selecting, view, dragArmedId, dragState.isDragging) {
         onBackAction(when {
+            dragState.isDragging -> ({ dragState.cancel(); dragArmedId = null })
             drawerOpen -> ({ drawerOpen = false })
             screen == "hub-create" -> ({ screen = "create" })
             screen != "home" -> ({ screen = "home" })
@@ -247,10 +258,79 @@ fun NotebookHome(
         draftName = if (infinite) nextCanvasName else nextNotebookName; selection = "blank"; infiniteCanvas = infinite; infinitePattern = InfinitePaper().template
         paperColor = newNoteMemory.startColour(com.allient.folio.FolioColors.dark); paperPicked = newNoteMemory.picked; pageSize = newNoteMemory.sizeId; landscape = newNoteMemory.landscape; sheetTab = "General"; cover = ""; coverOpen = false; screen = "create"
     }
-    val bounds = remember { mutableStateMapOf<String, Rect>() }
-    var dragId by remember { mutableStateOf<String?>(null) }
-    var dragPoint by remember { mutableStateOf(Offset.Zero) }
     var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(screen, selecting) {
+        if (screen != "home" || selecting) dragState.cancel()
+    }
+    LaunchedEffect(liveNotes) {
+        val activeId = dragState.activeItem?.noteId
+        if (activeId != null && liveNotes.none { it.id == activeId }) dragState.cancel()
+    }
+    LaunchedEffect(dragState.hoveredTarget?.registrationKey) {
+        if (dragState.isDragging && dragState.hoveredTarget != null) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    val handleDropOutcome: (HomeDropOutcome) -> Unit = { outcome ->
+        when (outcome) {
+            HomeDropOutcome.Cancelled -> Unit
+            is HomeDropOutcome.MoveToFolder -> {
+                onMove(outcome.noteId, outcome.folderId)
+                feedbackMessageFor(outcome)?.let { msg ->
+                    snackbarScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+                    }
+                }
+            }
+            is HomeDropOutcome.AlreadyInFolder -> {
+                feedbackMessageFor(outcome)?.let { msg ->
+                    snackbarScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+                    }
+                }
+            }
+            is HomeDropOutcome.AddToFavorites -> {
+                onFavorite(outcome.noteId)
+                feedbackMessageFor(outcome)?.let { msg ->
+                    snackbarScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+                    }
+                }
+            }
+            is HomeDropOutcome.AlreadyFavorited -> {
+                feedbackMessageFor(outcome)?.let { msg ->
+                    snackbarScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+                    }
+                }
+            }
+            is HomeDropOutcome.MoveToTrash -> {
+                onTrash("note", setOf(outcome.noteId))
+                val msg = feedbackMessageFor(outcome) ?: "已移入回收站"
+                snackbarScope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    val result = snackbarHostState.showSnackbar(
+                        message = msg,
+                        actionLabel = "撤销",
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        onRestore("note", outcome.noteId)
+                        snackbarHostState.showSnackbar(
+                            message = "已恢复「${outcome.noteTitle}」",
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
+                }
+            }
+        }
+    }
     val allTags = liveNotes.flatMap { it.tags }.distinct().sorted()
     val changeScreen: (String) -> Unit = { screen = it; notice = null }
     val query = if (searchMode == "text") search.trim() else ""
@@ -314,12 +394,20 @@ fun NotebookHome(
     fun toggle(key: String) { selected = if (key in selected) selected - key else selected + key }
 
     CompositionLocalProvider(LocalHomeStyle provides style) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(HomeBackground).onGloballyPositioned { rootOrigin = it.boundsInRoot().topLeft }) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(HomeBackground).onGloballyPositioned { coords ->
+        rootOrigin = coords.localToWindow(Offset.Zero)
+        rootSize = coords.size
+    }) {
         val wide = maxWidth >= 720.dp
         val screenWidth = maxWidth
         val sidebarShown = wide && sidebarPinned && screen in setOf("home", "trash", "preferences", "about")
+        val sidebarDropActive = sidebarShown && screen == "home"
         val compactBar = (if (sidebarShown) maxWidth - SidebarWidth - SidebarLine else maxWidth) < 560.dp
         LaunchedEffect(wide) { if (wide) drawerOpen = false }
+        LaunchedEffect(sidebarDropActive) {
+            dragState.sidebarVisible = sidebarDropActive
+            if (!sidebarDropActive) dragState.clearSidebarTargets()
+        }
         val sidebarKey = when {
             screen == "trash" || screen == "preferences" || screen == "about" -> screen
             currentFolder != null -> "folder:${currentFolder.id}"
@@ -330,13 +418,13 @@ fun NotebookHome(
             val hiding = currentFolder?.let { folders.above(it.id) }.orEmpty()
             if (preferences.foldedFolders.any(hiding::contains)) onPreferencesChange(preferences.copy(foldedFolders = preferences.foldedFolders - hiding))
         }
-        val sidebar: @Composable (Modifier) -> Unit = { modifier ->
+        val sidebar: @Composable (Modifier, HomeCardDragState?) -> Unit = { modifier, sidebarDragState ->
             HomeSidebar(folders, sidebarKey, trashItems.size, modifier, folded = preferences.foldedFolders, onFold = { id ->
                 // Folders that are gone are forgotten here.
                 val kept = preferences.foldedFolders.filterTo(mutableSetOf()) { known -> folders.any { it.id == known } }
                 onPreferencesChange(preferences.copy(foldedFolders = if (id in kept) kept - id else kept + id))
-            }, onCreateFolder = { drawerOpen = false; editedFolderId = null; folderDialog = true }, onSelect = { key ->
-                drawerOpen = false; exitSelection(); searchMode = ""; search = ""; tag = null; dragArmedId = null; notice = null
+            }, dragState = sidebarDragState, onCreateFolder = { drawerOpen = false; editedFolderId = null; folderDialog = true }, onSelect = { key ->
+                drawerOpen = false; exitSelection(); searchMode = ""; search = ""; tag = null; dragArmedId = null; dragState.cancel(); notice = null
                 when {
                     key == "trash" || key == "preferences" || key == "about" -> changeScreen(key)
                     key.startsWith("folder:") -> { screen = "home"; viewName = HomeView.Home.name; folderId = key.removePrefix("folder:") }
@@ -346,7 +434,7 @@ fun NotebookHome(
         }
         Row(Modifier.fillMaxSize()) {
             if (sidebarShown) {
-                sidebar(Modifier.width(SidebarWidth).fillMaxHeight())
+                sidebar(Modifier.width(SidebarWidth).fillMaxHeight(), if (sidebarDropActive) dragState else null)
                 Box(Modifier.width(SidebarLine).fillMaxHeight().background(HomeHairline))
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -379,7 +467,7 @@ fun NotebookHome(
                             else -> settings.folders.firstOrNull { it.id == item.id }?.let { FolderArtwork(it.color, it.style, Modifier.fillMaxWidth(.85f).aspectRatio(1.35f)) }
                         }
                     }, onBack = { changeScreen("home") }, onRestore = { onRestore(it.kind, it.id) }, onDelete = { onDeleteForever(it.kind, setOf(it.id)) }, onEmpty = onEmptyTrash)
-                    "preferences" -> PreferencesScreen(preferences, onPreferencesChange, onBack = { changeScreen("home") }, onOpenBackup = onOpenSettings, onOpenPen = onOpenPenSettings, onOpenComputer = onOpenComputer, onOpenBrowser = onOpenBrowser, onOpenFolderSync = onOpenFolderSync)
+                    "preferences" -> PreferencesScreen(preferences, onPreferencesChange, onBack = { changeScreen("home") }, onOpenBackup = onOpenSettings, onOpenPen = onOpenPenSettings, onOpenComputer = onOpenComputer, onOpenBrowser = onOpenBrowser, onOpenFolderSync = onOpenFolderSync, appVersion = appVersion)
                     "about" -> AboutScreen(appVersion, onBack = { changeScreen("home") })
                     else -> Column(Modifier.fillMaxSize()) {
                         if (selecting) Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp).testTag("selection-bar"), verticalAlignment = Alignment.CenterVertically) {
@@ -426,6 +514,7 @@ fun NotebookHome(
                                             HorizontalDivider(color = HomeHairline)
                                             DropdownMenuItem(text = { Text(stringResource(Res.string.home_search_tags)) }, modifier = Modifier.testTag("home-search-tags"), onClick = { menu = false; viewName = HomeView.Home.name; folderId = null; searchMode = if (searchMode == "tags") "" else "tags" })
                                             DropdownMenuItem(text = { Text(stringResource(Res.string.template_hub_title)) }, modifier = Modifier.testTag("home-template-hub"), onClick = { menu = false; changeScreen("hub") })
+                                            if (onImportPhotos != null) DropdownMenuItem(text = { Text("多图导入为笔记") }, onClick = { menu = false; onImportPhotos(currentFolder?.id) })
                                             DropdownMenuItem(text = { Text(stringResource(Res.string.home_import_document)) }, onClick = { menu = false; onImport() })
                                             DropdownMenuItem(text = { Text(stringResource(Res.string.home_export_library)) }, modifier = Modifier.testTag("home-export-library-backup"), onClick = { menu = false; onExportLibraryBackup() })
                                             DropdownMenuItem(text = { Text(stringResource(Res.string.backup_settings_title)) }, modifier = Modifier.testTag("home-settings"), onClick = { menu = false; onOpenSettings() })
@@ -495,14 +584,21 @@ fun NotebookHome(
                                             is FolderEntry -> {
                                                 val folder = entry.folder
                                                 val target = folder?.id ?: "root"
-                                                DisposableEffect(target) { onDispose { bounds.remove(target) } }
+                                                val gridDropTarget = if (folder != null) {
+                                                    HomeDropTarget.Folder(folderId = folder.id, folderName = folder.name, inSidebar = false)
+                                                } else {
+                                                    HomeDropTarget.RootLibrary(targetFolderId = parentFolderId, label = upName, inSidebar = false)
+                                                }
+                                                DisposableEffect(gridDropTarget.registrationKey) {
+                                                    onDispose { dragState.unregisterTarget(gridDropTarget.registrationKey) }
+                                                }
                                                 val openFolderLabel = stringResource(Res.string.home_open_folder, folder?.name ?: upName)
                                                 LibraryTile(grid, folder?.name ?: upName, entry.detail, stringResource(Res.string.home_options_for, folder?.name ?: upName), { if (folder != null) detailsFolderId = folder.id },
-                                                    Modifier.onGloballyPositioned { bounds[target] = it.boundsInRoot() }
+                                                    Modifier.onGloballyPositioned { coords -> dragState.registerTarget(gridDropTarget, coords.boundsInWindow()) }
                                                         .combinedClickable(onClick = { if (selecting && folder != null) toggle(entry.key) else folderId = folder?.id ?: parentFolderId }, onLongClickLabel = stringResource(Res.string.home_folder_options),
                                                             onLongClick = { if (folder != null) detailsFolderId = folder.id })
                                                         .testTag("folder-$target").semantics { contentDescription = openFolderLabel },
-                                                    mark, highlighted = dragId != null && bounds[target]?.contains(dragPoint) == true, previewBackground = com.allient.folio.FolioColors.Tile) {
+                                                    mark, highlighted = dragState.isTargetHovered(gridDropTarget), previewBackground = com.allient.folio.FolioColors.Tile) {
                                                     val covers = if (folder?.style == "mosaic") folderPreviews[folder.id].orEmpty() else emptyList()
                                                     if (covers.isNotEmpty()) FolderMosaic(covers, itemPreview, Modifier.fillMaxSize().testTag("folder-cover-preview-$target"))
                                                     else FolderArtwork(folder?.color ?: "sage", folder?.style ?: "classic", if (grid) Modifier.fillMaxWidth(.85f).aspectRatio(1.35f) else Modifier.fillMaxWidth(.9f).aspectRatio(1.35f))
@@ -510,26 +606,78 @@ fun NotebookHome(
                                             }
                                             is NoteEntry -> {
                                                 val note = entry.note
-                                                var cardBounds by remember { mutableStateOf(Rect.Zero) }
+                                                var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                                                val latestNote by rememberUpdatedState(note)
+                                                val latestFolderId by rememberUpdatedState(placed(note.folderId))
+                                                val latestDropHandler by rememberUpdatedState(handleDropOutcome)
+                                                val isArmed = dragArmedId == note.id
+                                                val isDraggingThis = dragState.activeItem?.noteId == note.id
                                                 val openLabel = stringResource(Res.string.home_open_item, note.title)
                                                 val pages = if (note.infinite) stringResource(Res.string.home_infinite_badge) else "${note.currentPage.coerceIn(1, note.pageCount.coerceAtLeast(1))}/${note.pageCount}"
                                                 LibraryTile(grid, note.title, if (grid) note.dateLabel else "${if (note.favorite) "★ " else ""}${note.dateLabel} · $pages", stringResource(Res.string.home_options_for, note.title), { detailsNoteId = note.id },
-                                                    Modifier.onGloballyPositioned { cardBounds = it.boundsInRoot() }
-                                                        .then(if (dragArmedId == note.id) Modifier.pointerInput(note.id, folderId, folders) {
-                                                            detectDragGestures(
-                                                                onDragStart = { local -> dragId = note.id; dragPoint = cardBounds.topLeft + local },
-                                                                onDragEnd = {
-                                                                    val targets = folderMatches.map { it.id } + listOfNotNull("root".takeIf { folderId != null })
-                                                                    val target = targets.firstOrNull { bounds[it]?.contains(dragPoint) == true }
-                                                                    if (target != null) { onMove(note.id, if (target == "root") parentFolderId else target); notice = { stringResource(Res.string.home_notice_notebook_moved) } } else notice = { stringResource(Res.string.home_notice_no_folder) }
-                                                                    dragId = null; dragArmedId = null
-                                                                }, onDragCancel = { dragId = null; dragArmedId = null; notice = null },
-                                                                onDrag = { change, amount -> change.consume(); dragPoint += amount },
+                                                    Modifier
+                                                        .graphicsLayer { alpha = if (isDraggingThis) 0.28f else 1f }
+                                                        .onGloballyPositioned { cardCoords = it }
+                                                        .then(when {
+                                                            selecting -> Modifier.combinedClickable(
+                                                                onClick = { toggle(entry.key) },
+                                                                onLongClickLabel = stringResource(Res.string.home_notebook_options),
+                                                                onLongClick = { toggle(entry.key) },
                                                             )
-                                                        } else Modifier.combinedClickable(onClick = { if (selecting) toggle(entry.key) else onOpen(note.id) }, onLongClickLabel = stringResource(Res.string.home_notebook_options),
-                                                            onLongClick = { if (selecting) toggle(entry.key) else detailsNoteId = note.id }))
+                                                            isArmed -> Modifier.pointerInput(note.id, true) {
+                                                                detectDragGestures(
+                                                                    onDragStart = { local ->
+                                                                        val current = latestNote
+                                                                        val startWindow = cardCoords?.takeIf { it.isAttached }?.localToWindow(local) ?: Offset.Zero
+                                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                        dragState.start(
+                                                                            HomeDragItem(current.id, current.title, latestFolderId, current.favorite, current.infinite),
+                                                                            startWindow,
+                                                                        )
+                                                                    },
+                                                                    onDragEnd = {
+                                                                        val outcome = dragState.finish()
+                                                                        dragArmedId = null
+                                                                        if (outcome == HomeDropOutcome.Cancelled) {
+                                                                            notice = { stringResource(Res.string.home_notice_no_folder) }
+                                                                        } else {
+                                                                            notice = null
+                                                                            latestDropHandler(outcome)
+                                                                        }
+                                                                    },
+                                                                    onDragCancel = { dragState.cancel(); dragArmedId = null; notice = null },
+                                                                    onDrag = { change, amount ->
+                                                                        change.consume()
+                                                                        val next = cardCoords?.takeIf { it.isAttached }?.localToWindow(change.position)
+                                                                        if (next != null) dragState.moveTo(next) else dragState.moveBy(amount)
+                                                                    },
+                                                                )
+                                                            }
+                                                            else -> Modifier
+                                                                .clickable(onClickLabel = openLabel) { onOpen(note.id) }
+                                                                .pointerInput(note.id, false) {
+                                                                    detectDragGesturesAfterLongPress(
+                                                                        onDragStart = { local ->
+                                                                            val current = latestNote
+                                                                            val startWindow = cardCoords?.takeIf { it.isAttached }?.localToWindow(local) ?: Offset.Zero
+                                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                            dragState.start(
+                                                                                HomeDragItem(current.id, current.title, latestFolderId, current.favorite, current.infinite),
+                                                                                startWindow,
+                                                                            )
+                                                                        },
+                                                                        onDragEnd = { latestDropHandler(dragState.finish()) },
+                                                                        onDragCancel = { dragState.cancel() },
+                                                                        onDrag = { change, amount ->
+                                                                            change.consume()
+                                                                            val next = cardCoords?.takeIf { it.isAttached }?.localToWindow(change.position)
+                                                                            if (next != null) dragState.moveTo(next) else dragState.moveBy(amount)
+                                                                        },
+                                                                    )
+                                                                }
+                                                        })
                                                         .testTag("notebook-${note.id}").semantics { contentDescription = openLabel },
-                                                    mark, highlighted = dragArmedId == note.id) {
+                                                    mark, highlighted = isArmed || isDraggingThis) {
                                                     notePreview(note.id, Modifier.fillMaxSize().padding(if (grid) 8.dp else 3.dp))
                                                     if (grid) {
                                                         TileBadge(pages, Modifier.align(Alignment.BottomStart))
@@ -607,6 +755,7 @@ fun NotebookHome(
                                     item(stringResource(Res.string.home_new_canvas), Symbol.NewCanvas, "home-new-canvas") { newNote(true) }
                                     item(stringResource(Res.string.home_new_folder), Symbol.NewFolder, "home-new-folder") { editedFolderId = null; folderDialog = true }
                                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = HomeHairline)
+                                    if (onImportPhotos != null) item("多图导入为笔记", Symbol.ImportAsNotebook, "home-import-photos") { onImportPhotos(currentFolder?.id) }
                                     item(stringResource(Res.string.home_import_pdf_notebook), Symbol.ImportAsNotebook, "home-import-pdf-notebook", stringResource(Res.string.home_import_notebook_formats)) { onImportPdfNotebook(currentFolder?.id) }
                                     item(stringResource(Res.string.home_import_book), Symbol.ImportBook, "home-import-book") { onImportBook(currentFolder?.id) }
                                     item(stringResource(Res.string.home_import_backup), Symbol.ImportBackup, "home-import") { onImport() }
@@ -625,11 +774,31 @@ fun NotebookHome(
         }
         if (!wide && drawerOpen && screen in setOf("home", "trash", "preferences", "about")) {
             Box(Modifier.fillMaxSize().background(com.allient.folio.FolioColors.Scrim.copy(alpha = .28f)).clickable(onClickLabel = stringResource(Res.string.home_close_sidebar)) { drawerOpen = false })
-            Surface(Modifier.fillMaxHeight().widthIn(max = 300.dp).fillMaxWidth(.84f), shadowElevation = 8.dp, color = HomeSidebarBackground) { sidebar(Modifier.fillMaxSize()) }
+            Surface(Modifier.fillMaxHeight().widthIn(max = 300.dp).fillMaxWidth(.84f), shadowElevation = 8.dp, color = HomeSidebarBackground) { sidebar(Modifier.fillMaxSize(), null) }
         }
-        if (dragId != null) Surface(Modifier.offset { IntOffset((dragPoint.x - rootOrigin.x).roundToInt(), (dragPoint.y - rootOrigin.y).roundToInt()) }.widthIn(max = 180.dp), shadowElevation = 6.dp, color = style.soft, shape = RoundedCornerShape(style.card)) {
-            Text(notebooks.firstOrNull { it.id == dragId }?.title.orEmpty(), Modifier.padding(12.dp), fontSize = 12.sp, lineHeight = 16.sp)
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .widthIn(max = 480.dp)
+                .testTag("home-drag-snackbar"),
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = com.allient.folio.FolioColors.Ink,
+                contentColor = HomeBackground,
+                actionColor = com.allient.folio.FolioColors.OnInkAccent,
+                dismissActionContentColor = HomeBackground,
+                shape = RoundedCornerShape(style.item),
+            )
         }
+        HomeFloatingDragOverlay(
+            dragState = dragState,
+            rootOrigin = rootOrigin,
+            rootSize = rootSize,
+            notePreview = notePreview,
+        )
     }
     val trashNote = if (preferences.trashRetentionDays > 0) pluralStringResource(Res.plurals.home_restore_for_days, preferences.trashRetentionDays, preferences.trashRetentionDays) else stringResource(Res.string.home_restore_until_empty)
     detailsNoteId?.let { id -> liveNotes.firstOrNull { it.id == id }?.let { note ->

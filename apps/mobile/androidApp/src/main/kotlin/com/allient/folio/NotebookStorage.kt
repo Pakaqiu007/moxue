@@ -298,7 +298,7 @@ internal class NotebookStorage(context: Context) {
         }
         var attempt = 1
         while (!copiedUnchanged(version())) {
-            if (attempt == COPY_ATTEMPTS) throw java.io.IOException("Notes kept changing while the backup copied them. Folio tries again later.")
+            if (attempt == COPY_ATTEMPTS) throw java.io.IOException("Notes kept changing while the backup copied them. Moxue tries again later.")
             Thread.sleep(300L * attempt++)
         }
         copy.execSQL("DETACH DATABASE live")

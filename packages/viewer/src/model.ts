@@ -72,7 +72,7 @@ export function within(list: Library, ids: Set<string>): Set<string> {
 }
 
 export const counted = (list: Library, folder: string) => (list.edit ? itemsOf(list).filter((item) => item.folder === folder).length + foldersIn(list, folder).length : list.folders.find((it) => it.id === folder)?.notes.length ?? 0);
-export const fileName = (title: string, kind: string) => `${title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Folio'}.${kind}`;
+export const fileName = (title: string, kind: string) => `${title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Moxue'}.${kind}`;
 
 /** What a file becomes on the tablet. */
 export type AddAs = 'book' | 'notebook' | 'folio';

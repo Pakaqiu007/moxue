@@ -1,6 +1,6 @@
 # 墨学手写伴学 · 识别与记忆接口
 
-工作区为 `C:\Users\leon\orca\projects\墨学`，Android 源码包为 `apps/mobile/androidApp/src/main/kotlin/com/allient/folio`。画布和课堂通过下列接口使用原生识别结果。无需改采样或前缓冲路径。
+源码包为 `apps/mobile/androidApp/src/main/kotlin/com/allient/folio`。画布和课堂通过下列接口使用原生识别结果。无需改采样或前缓冲路径。
 
 ## 本轮接入
 

@@ -1,8 +1,6 @@
 package com.allient.folio
 
-import androidx.compose.animation.core.AnimationState
-import androidx.compose.animation.core.animateDecay
-import androidx.compose.animation.splineBasedDecay
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import android.view.ViewConfiguration
@@ -16,7 +14,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -82,12 +79,21 @@ internal fun Modifier.documentGestures(
     val endPull by rememberUpdatedState(finishPull)
     val config = ViewConfiguration.get(LocalContext.current)
     pointerInput(list, preview, pen, oneFinger, slide, pinch, writing, stylusScroll) {
-        val decay = splineBasedDecay<Float>(this)
+        val motion = PaperMotion(config.scaledMaximumFlingVelocity.toDouble())
+        val velocity = NavigationVelocity(viewConfiguration.touchSlop)
         coroutineScope {
             var fling: Job? = null
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                fling?.cancel()
+                // Cancel and commit synchronously before the native page sees
+                // this DOWN. A cancelled job must never settle a later gesture.
+                motion.down(down.uptimeMillis, down.type == PointerType.Touch)
+                fling?.let {
+                    fling = null
+                    it.cancel()
+                    preview.setGliding(false)
+                    preview.finish(list, save)
+                }
                 endPull(false)
                 pen.scrolled = false
                 pen.grabbed = false
@@ -101,16 +107,12 @@ internal fun Modifier.documentGestures(
                 val startedOnPaper = down.position.x in origin..(origin + size.width * readZoom())
                 val intent = ScrollIntent(viewConfiguration.touchSlop)
                 val span = PinchSpan()
-                val velocity = VelocityTracker()
-                val tail = ScrollTail().apply { start(down.uptimeMillis, down.position.y) }
-                var lastMove = down.uptimeMillis
+                velocity.reset()
                 var centre = down.position
                 var count = 1
                 var finished = false
                 var moving = false
-                var canFling = false
-                var pairVelocity = 0f
-                velocity.addPosition(lastMove, centre)
+                velocity.add(down.uptimeMillis, centre.x, centre.y)
                 try {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -124,21 +126,44 @@ internal fun Modifier.documentGestures(
                         val pressed = if (event.changes.all { it.pressed }) event.changes else event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
                             if (!writing && (moving || intent.multi)) event.changes.forEach { it.consume() }
-                            preview.finish(list, save)
                             val pulled = endPull(startedOnPaper && moving && intent.canPull())
+                            val launch = if (penDrag) null else velocity.estimate(time)
+                            val willFling = moving && slide && !pulled && motion.start(launch, time, System.nanoTime())
+                            if (willFling) preview.setGliding(true)
+                            preview.finish(list, save)
                             finished = true
-                            if (moving && (canFling || pairVelocity != 0f) && slide && !pulled) {
-                                val vy = if (canFling) tail.speed(velocity.calculateVelocity().y, viewConfiguration.touchSlop) else pairVelocity
-                                val speed = releaseSpeed(-vy, lastMove, time,
-                                    config.scaledMinimumFlingVelocity.toFloat(), config.scaledMaximumFlingVelocity.toFloat())
-                                if (speed != 0f) fling = this@coroutineScope.launch {
-                                    list.scroll {
-                                        var previous = 0f
-                                        AnimationState(0f, speed).animateDecay(decay) {
-                                            val step = value - previous
-                                            previous = value
-                                            if ((writing && pen.blocksNavigation(android.os.SystemClock.uptimeMillis())) ||
-                                                kotlin.math.abs(scrollBy(step) - step) > .5f) cancelAnimation()
+                            if (willFling) {
+                                val scale = readZoom()
+                                val startX = readLeft()
+                                val width = size.width
+                                fling = this@coroutineScope.launch {
+                                    val owner = coroutineContext[Job]
+                                    var x = startX
+                                    var replaced = false
+                                    try {
+                                        list.scroll {
+                                            while (motion.running) {
+                                                val frame = withFrameNanos { it }
+                                                replaced = readZoom() != scale || readLeft() != startX || size.width != width
+                                                if (replaced || heldByControl() ||
+                                                    (writing && pen.blocksNavigation(android.os.SystemClock.uptimeMillis()))) break
+                                                if (!motion.step(frame)) continue
+                                                val target = x + motion.dx
+                                                val next = clamp(target, scale)
+                                                if (next != x) preview.glide(scale, next)
+                                                x = next
+                                                // Bypass pull-to-add and preserve LazyList's subpixel accumulator.
+                                                val delta = -motion.dy
+                                                val hitEnd = delta != 0f && kotlin.math.abs(scrollBy(delta) - delta) > .5f
+                                                motion.clipped(next != target, hitEnd)
+                                            }
+                                        }
+                                    } finally {
+                                        if (fling === owner) {
+                                            fling = null
+                                            motion.stop()
+                                            preview.setGliding(false)
+                                            preview.finish(list, if (replaced) null else save)
                                         }
                                     }
                                 }
@@ -150,21 +175,20 @@ internal fun Modifier.documentGestures(
                         if (pressed.size != count) {
                             // No delta between different pointer sets. In particular, lifting pointer 0 does
                             // not move the document by half the span or let the remaining finger add a page.
-                            pairVelocity = if (count == 2 && pressed.size == 1 && canFling && !preview.scaling)
-                                velocity.calculateVelocity().y else 0f
+                            when (pressed.size) {
+                                1 -> velocity.survivor(time, now.x, now.y)
+                                2 -> velocity.join(time, now.x, now.y)
+                                else -> velocity.cancel()
+                            }
                             count = pressed.size
                             centre = now
                             if (count >= 2) {
                                 intent.joined()
                                 pen.navigating = true
                                 endPull(false)
-                                span.reset(distance, preview.zoom.takeIf { it > 0f } ?: readZoom())
+                                span.reset(distance, preview.zoom.takeIf { it > 0f } ?: readZoom(), now.x, now.y)
                                 if (writing) pen.takeFingers() else event.changes.forEach { it.consume() }
                             } else if (!writing) event.changes.forEach { it.consume() }
-                            velocity.resetTracking()
-                            tail.start(time, now.y)
-                            velocity.addPosition(time, now)
-                            canFling = false
                             continue
                         }
                         if (count > 2 || (count == 1 && !intent.multi && (!oneFinger || pen.grabbed))) continue
@@ -172,15 +196,25 @@ internal fun Modifier.documentGestures(
                         val previous = centre
                         centre = now
                         val target = if (count == 2 && pinch) span.zoom(distance, viewConfiguration.touchSlop,
-                            range.start, range.endInclusive) else null
+                            range.start, range.endInclusive, now.x, now.y) else null
                         if (count == 1) {
                             for (hist in pressed[0].historical) {
-                                velocity.addPosition(hist.uptimeMillis, hist.position)
-                                tail.sample(hist.uptimeMillis, hist.position.y)
+                                velocity.add(hist.uptimeMillis, hist.position.x, hist.position.y)
                             }
                         }
-                        tail.sample(time, now.y)
-                        velocity.addPosition(time, now)
+                        if (count == 2) {
+                            val a = pressed[0].historical
+                            val b = pressed[1].historical
+                            var j = 0
+                            for (p in a) {
+                                while (j < b.size && b[j].uptimeMillis < p.uptimeMillis) j++
+                                if (j < b.size && b[j].uptimeMillis == p.uptimeMillis) {
+                                    val mid = (p.position + b[j].position) * .5f
+                                    velocity.add(p.uptimeMillis, mid.x, mid.y)
+                                }
+                            }
+                        }
+                        velocity.add(time, now.x, now.y)
                         val drag = intent.drag(delta.x, delta.y)
                         if (!moving && target == null && !(drag && slide)) continue
                         moving = true
@@ -196,14 +230,9 @@ internal fun Modifier.documentGestures(
                             preview.move(list, committed, readLeft(), target ?: live, previous,
                                 if (slide) now else previous, clamp)
                         }
-                        if (preview.scaling && count > 1) canFling = false
-                        else if (slide && delta.y != 0f) {
-                            if (!preview.scaling) {
-                                if (startedOnPaper && (intent.canPull() || (!intent.multi && delta.y > 0f))) pull(-delta.y)
-                                else list.dispatchRawDelta(-delta.y)
-                            }
-                            lastMove = time
-                            canFling = true
+                        if (slide && !preview.scaling && delta.y != 0f) {
+                            if (startedOnPaper && (intent.canPull() || (!intent.multi && delta.y > 0f))) pull(-delta.y)
+                            else list.dispatchRawDelta(-delta.y)
                         }
                     }
                 } finally {

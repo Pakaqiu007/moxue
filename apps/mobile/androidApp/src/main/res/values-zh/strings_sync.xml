@@ -2,12 +2,12 @@
 <!-- Folder sync: the title of a second version of a note, and what can go wrong. -->
 <resources>
     <string name="sync_copy_title">%1$s（另一版本）</string>
-    <string name="sync_error_access">Folio 无法再打开此文件夹。请重新选择。</string>
-    <string name="sync_error_folder">无法读取文件夹。Folio 稍后会重试。</string>
+    <string name="sync_error_access">墨学无法再打开此文件夹。请重新选择。</string>
+    <string name="sync_error_folder">无法读取文件夹。墨学稍后会重试。</string>
     <string name="sync_error_memory">内存不足，无法同步。请关闭其他应用后重试。</string>
     <string name="sync_problem_damaged">文件已损坏，已保持原样。</string>
-    <string name="sync_problem_newer">该文件由更新版本的 Folio 写入。请更新此设备上的 Folio。</string>
-    <string name="sync_problem_unreadable">无法读取或写入。Folio 稍后会重试。</string>
+    <string name="sync_problem_newer">该文件由更新版本的墨学写入。请更新此设备上的墨学。</string>
+    <string name="sync_problem_unreadable">无法读取或写入。墨学稍后会重试。</string>
     <string name="sync_problem_memory">内存不足，无法处理此笔记。请关闭其他应用，然后点按“立即同步”。</string>
     <string name="sync_problem_space">此设备的可用空间不足。</string>
     <string name="sync_problem_media">此设备上缺少该笔记的图片、录音或文件。</string>

@@ -11,14 +11,14 @@
     <string name="sync_never">Ainda não sincronizado</string>
     <string name="sync_now">Sincronizar agora</string>
     <string name="sync_switch">Sincronizar as notas com uma pasta</string>
-    <string name="sync_switch_detail">Cada nota é um arquivo .folio na pasta. As notas dos seus outros dispositivos são adicionadas aqui.</string>
+    <string name="sync_switch_detail">Cada nota é um arquivo Moxue na pasta. As notas dos seus outros dispositivos são adicionadas aqui.</string>
     <string name="sync_folder">Pasta</string>
     <string name="sync_change_folder">Alterar pasta</string>
     <string name="sync_problems">Não sincronizado</string>
     <string name="sync_how_title">Como usar com o Syncthing</string>
     <string name="sync_how_1">Em cada dispositivo, instale o Syncthing ou outro programa que copie uma pasta entre dispositivos e compartilhe uma pasta com ele.</string>
     <string name="sync_how_2">Escolha essa pasta aqui, em cada dispositivo.</string>
-    <string name="sync_how_3">O Folio grava na pasta alguns segundos depois que você para de escrever e procura versões novas quando você o abre, volta a ele ou toca em Sincronizar agora.</string>
+    <string name="sync_how_3">O Moxue grava na pasta alguns segundos depois que você para de escrever e procura versões novas quando você o abre, volta a ele ou toca em Sincronizar agora.</string>
     <string name="sync_rules_title">Bom saber</string>
     <string name="sync_rule_both">Uma nota alterada em dois dispositivos vira duas notas. Nada se perde.</string>
     <string name="sync_rule_delete">Exclusões não são copiadas: uma nota excluída aqui continua nos seus outros dispositivos, e o arquivo dela continua na pasta.</string>

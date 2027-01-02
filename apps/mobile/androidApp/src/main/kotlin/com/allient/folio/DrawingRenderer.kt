@@ -13,6 +13,7 @@ import java.io.File
 internal object NotebookRenderer {
     private class Scratch {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        var darkPaper = false
         val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val path = Path()
         val bounds = RectF()
@@ -28,6 +29,10 @@ internal object NotebookRenderer {
         val h = height.toFloat()
         if (drawBackground && !page.template.startsWith("inf-")) canvas.drawPaper(page, w, h)
         val scratch = local.get()!!
+        if (page.images.any { it.transparentWhite }) {
+            val background = InfinitePaper.parse(page.template)?.background ?: PagePaper.argb(page.paperColor)
+            scratch.darkPaper = PagePaper.luminance(background) < .2f
+        }
         val pageInk = ink ?: scratch.ink
         pageInk.paperScale = page.heightScale
         for (layer in page.layers) {
@@ -96,7 +101,7 @@ internal object NotebookRenderer {
             canvas.rotate(image.rotation, scratch.bounds.centerX(), scratch.bounds.centerY())
             canvas.scale(if (image.flipX) -1f else 1f, if (image.flipY) -1f else 1f, scratch.bounds.centerX(), scratch.bounds.centerY())
         }
-        canvas.drawPageImage(image, bitmap, scratch.bounds, scratch.imagePaint)
+        canvas.drawPageImage(image, bitmap, scratch.bounds, scratch.imagePaint, scratch.darkPaper)
         if (transformed) canvas.restore()
     }
 

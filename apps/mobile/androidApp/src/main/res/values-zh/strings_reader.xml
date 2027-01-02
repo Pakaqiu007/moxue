@@ -271,10 +271,10 @@
     <string name="board_done">完成</string>
     <string name="board_share_title">分享白板</string>
     <string name="board_link_help">拥有此链接的人可以在任何浏览器中查看白板并实时在上面绘图。会话采用端到端加密。</string>
-    <string name="board_clip_label">Folio 实时白板</string>
+    <string name="board_clip_label">墨学实时白板</string>
     <string name="board_copied">已复制</string>
     <string name="board_copy_link">复制链接</string>
-    <string name="board_join_message">加入我的 Folio 白板：%1$s</string>
+    <string name="board_join_message">加入我的墨学白板：%1$s</string>
     <string name="board_send_live_link">发送实时链接</string>
     <string name="board_send_link">发送链接…</string>
     <string name="board_stop_session">结束会话…</string>
@@ -303,7 +303,7 @@
     <string name="board_retry">重试</string>
     <string name="board_webview_missing_title">缺少系统 WebView</string>
     <string name="board_webview_missing_detail">实时白板需要 Android 系统 WebView，但此设备上缺失或已停用。请安装或启用后再打开白板。</string>
-    <string name="board_update_webview">打开 WebView 页面</string>
+    <string name="board_update_webview">打开应用设置</string>
     <string name="reader_contents_collapse_all">折叠所有章节</string>
     <string name="reader_contents_expand_all">展开所有章节</string>
     <string name="reader_contents_order_last">顺序：从末尾到开头</string>

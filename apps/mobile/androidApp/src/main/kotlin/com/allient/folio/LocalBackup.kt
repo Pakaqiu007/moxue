@@ -187,9 +187,9 @@ internal fun deleteBackup(folder: BackupFolder, store: LocalBackupStore, id: Str
 internal data class BackupVersion(val id: String, val name: String, val createdAt: Long, val size: Long, val partial: Boolean = false)
 
 internal object BackupNames {
-    private val pattern = Regex("""^(Folio|Knotes)-Backup-(\d{8}-\d{6})(?:-(\d{3}))?\.(?:folio|knotes)(\.partial)?$""")
+    private val pattern = Regex("""^(Moxue|Folio|Knotes)-Backup-(\d{8}-\d{6})(?:-(\d{3}))?\.(?:folio|knotes)(\.partial)?$""")
     fun create(now: Long): String =
-        "Folio-Backup-${java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", java.util.Locale.US).format(java.util.Date(now))}.${FolioFormat.EXTENSION}"
+        "Moxue-Backup-${java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", java.util.Locale.US).format(java.util.Date(now))}.${FolioFormat.EXTENSION}"
     fun isOwned(name: String) = pattern.matches(name)
     fun isPartial(name: String) = name.endsWith(".partial") && isOwned(name)
     /** The creation time in the name (local time, as written), or null for a name this app did not create. */
@@ -398,7 +398,7 @@ internal class SafBackupFolder(private val context: Context, private val tree: U
     }
 
     override fun delete(version: BackupVersion) {
-        require(BackupNames.isOwned(version.name)) { "Refusing to delete a file Folio did not create." }
+        require(BackupNames.isOwned(version.name)) { "Refusing to delete a file Moxue did not create." }
         DocumentsContract.deleteDocument(resolver, Uri.parse(version.id))
     }
 
@@ -436,7 +436,7 @@ internal class DirectoryBackupFolder(private val directory: File) : BackupFolder
         } catch (error: Throwable) { temporary.delete(); throw error }
     }
     override fun delete(version: BackupVersion) {
-        require(BackupNames.isOwned(version.name) && File(version.id).parentFile?.canonicalPath == directory.canonicalPath) { "Refusing to delete a file Folio did not create." }
+        require(BackupNames.isOwned(version.name) && File(version.id).parentFile?.canonicalPath == directory.canonicalPath) { "Refusing to delete a file Moxue did not create." }
         File(version.id).delete()
     }
     override fun freeBytes(): Long = directory.usableSpace
@@ -724,7 +724,7 @@ internal class LocalBackupViewModel(application: Application) : AndroidViewModel
                         context.contentResolver.query(parent, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
                             DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use { cursor ->
                             requireUser(cursor.moveToFirst() && cursor.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR, R.string.error_backup_folder_not_local) { "Choose a folder on this device." }
-                            requireUser(cursor.getInt(2) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE != 0, R.string.error_backup_folder_read_only) { "Folio cannot write to this folder. Choose another folder." }
+                            requireUser(cursor.getInt(2) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE != 0, R.string.error_backup_folder_read_only) { "Moxue cannot write to this folder. Choose another folder." }
                             name = cursor.getString(0)
                         } ?: throw UserStateException(R.string.error_backup_folder_open, "Could not open this folder. Choose another folder.")
                     } catch (error: Exception) {

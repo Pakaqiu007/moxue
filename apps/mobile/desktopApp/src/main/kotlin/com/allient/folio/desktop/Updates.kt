@@ -34,7 +34,7 @@ internal class Update(val version: String, val file: String, val size: Long, val
     val forWindows get() = file.endsWith(".exe")
 
     companion object {
-        private const val RELEASES = "https://github.com/allient/folio/releases"
+        private const val RELEASES = "https://github.com/Pakaqiu007/moxue/releases"
         private const val MAX_SIZE = 1024L * 1024 * 1024
         private val VERSION = Regex("v(\\d{1,5}\\.\\d{1,5}\\.\\d{1,5})")
         private val HASH = Regex("sha256:([0-9a-f]{64})")
@@ -50,7 +50,7 @@ internal class Update(val version: String, val file: String, val size: Long, val
             .mapNotNull { release ->
                 val version = VERSION.matchEntire(release.optString("tag_name"))?.groupValues?.get(1) ?: return@mapNotNull null
                 val files = release.optArray("assets") ?: return@mapNotNull null
-                val file = List(files.length) { files.optObject(it) }.filterNotNull().firstOrNull { it.optString("name") == "Folio-Desktop-$version-$end" } ?: return@mapNotNull null
+                val file = List(files.length) { files.optObject(it) }.filterNotNull().firstOrNull { it.optString("name") == "Moxue-Desktop-$version-$end" } ?: return@mapNotNull null
                 val hash = HASH.matchEntire(file.optString("digest"))?.groupValues?.get(1) ?: return@mapNotNull null
                 Update(version, file.optString("name"), file.optLong("size"), hash).takeIf { it.size in 1..MAX_SIZE && newer(version, current) }
             }.reduceOrNull { best, next -> if (newer(next.version, best.version)) next else best }
@@ -82,14 +82,14 @@ internal object GitHubReleases : UpdateSource {
     private fun <T> get(address: String, read: (HttpURLConnection) -> T): T {
         val connection = URI(address).toURL().openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000; connection.readTimeout = 30_000
-        connection.setRequestProperty("User-Agent", "Folio")
+        connection.setRequestProperty("User-Agent", "Moxue")
         try {
             if (connection.responseCode != 200) throw IOException("Answer ${connection.responseCode}")
             return read(connection)
         } finally { connection.disconnect() }
     }
 
-    override fun releases(page: Int): JArray = get("https://api.github.com/repos/allient/folio/releases?per_page=${UpdateSource.PAGE}&page=$page") { connection ->
+    override fun releases(page: Int): JArray = get("https://api.github.com/repos/Pakaqiu007/moxue/releases?per_page=${UpdateSource.PAGE}&page=$page") { connection ->
         val bytes = connection.inputStream.use { it.readNBytes(MAX_LIST + 1) }
         if (bytes.size > MAX_LIST) throw IOException("Too much")
         readJson("{\"all\":${bytes.decodeToString()}}").getArray("all")

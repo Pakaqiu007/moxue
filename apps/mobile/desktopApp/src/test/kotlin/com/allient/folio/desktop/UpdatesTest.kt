@@ -30,18 +30,18 @@ class UpdatesTest {
 
     private val bytes = ByteArray(200_000) { it.toByte() }
     private val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-    private fun release(version: String, more: String = "", name: String = "Folio-Desktop-$version-mac-apple-silicon.dmg", digest: String = "sha256:$hash") =
-        """{"tag_name":"v$version"$more,"assets":[{"name":"Folio-$version.apk","size":5,"digest":"sha256:$hash"},{"name":"$name","size":${bytes.size},"digest":"$digest","browser_download_url":"https://example.com/evil"}]}"""
+    private fun release(version: String, more: String = "", name: String = "Moxue-Desktop-$version-mac-apple-silicon.dmg", digest: String = "sha256:$hash") =
+        """{"tag_name":"v$version"$more,"assets":[{"name":"Moxue.apk","size":5,"digest":"sha256:$hash"},{"name":"$name","size":${bytes.size},"digest":"$digest","browser_download_url":"https://example.com/evil"}]}"""
     private fun list(vararg releases: String): JArray = readJson("""{"all":[${releases.joinToString(",")}]}""").getArray("all")
     private fun newest(vararg releases: String, current: String = "1.0.58") = Update.newest(list(*releases), current, "mac-apple-silicon.dmg")
 
     @Test fun onlyANewerPublishedInstallerForThisComputerCounts() {
         assertEquals("1.0.100", newest(release("1.0.59"), release("1.0.100"), release("1.0.60"))?.version, "by number, not by letter")
         assertNull(newest(release("1.0.58"), release("1.0.9")))
-        assertEquals("1.0.59", newest(release("1.0.60", name = "Folio-Desktop-1.0.60-windows.exe"), release("1.0.59"))?.version, "a release without an installer for a Mac")
+        assertEquals("1.0.59", newest(release("1.0.60", name = "Moxue-Desktop-1.0.60-windows.exe"), release("1.0.59"))?.version, "a release without an installer for a Mac")
         assertNull(newest(release("1.0.59", ",\"draft\":true"), release("1.0.60", ",\"prerelease\":true"), release("1.0.61", digest = "none"), release("9.9"), """{"tag_name":"v2.0.0"}"""))
         val update = newest(release("1.0.59"))!!
-        assertEquals("https://github.com/allient/folio/releases/download/v1.0.59/Folio-Desktop-1.0.59-mac-apple-silicon.dmg", update.address)
+        assertEquals("https://github.com/Pakaqiu007/moxue/releases/download/v1.0.59/Moxue-Desktop-1.0.59-mac-apple-silicon.dmg", update.address)
         assertEquals("mac-apple-silicon.dmg", Update.installerEnd("Mac OS X", "aarch64")); assertEquals("mac-intel.dmg", Update.installerEnd("Mac OS X", "x86_64")); assertNull(Update.installerEnd("Linux", "amd64")); assertEquals("windows.exe", Update.installerEnd("Windows 11", "amd64"))
     }
 

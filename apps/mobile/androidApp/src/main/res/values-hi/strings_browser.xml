@@ -15,18 +15,18 @@
     <string name="web_open_in_browser">अपने ब्राउज़र में खोलें</string>
     <string name="web_search_with">इससे खोजें</string>
     <string name="web_clear">ब्राउज़िंग डेटा मिटाएँ</string>
-    <string name="web_clear_detail">वेबसाइटों ने Folio के मिनी ब्राउज़र में जो कुकी, साइन-इन, इतिहास और फ़ाइलें रखी हैं, उन्हें मिटा देता है। आपके नोट और लाइव बोर्ड वैसे ही रहते हैं।</string>
+    <string name="web_clear_detail">वेबसाइटों ने Moxue के मिनी ब्राउज़र में जो कुकी, साइन-इन, इतिहास और फ़ाइलें रखी हैं, उन्हें मिटा देता है। आपके नोट और लाइव बोर्ड वैसे ही रहते हैं।</string>
     <string name="web_clear_confirm">मिटाएँ</string>
     <string name="web_cleared">ब्राउज़िंग डेटा मिट गया</string>
     <string name="web_start">कुछ खोजें</string>
     <string name="web_start_detail">पेज यहीं खुलते हैं, आपके नोट के बगल में। नोट में जोड़ने के लिए पेज के शब्द चुनें, या चित्र जोड़ने के लिए उसे दबाए रखें।</string>
-    <string name="web_missing">इस डिवाइस में Android System WebView नहीं है, या वह अपडेट हो रहा है। वेब पेज दिखाने के लिए Folio को इसकी ज़रूरत है।</string>
+    <string name="web_missing">इस डिवाइस में Android System WebView नहीं है, या वह अपडेट हो रहा है। वेब पेज दिखाने के लिए Moxue को इसकी ज़रूरत है।</string>
     <string name="web_problem">पेज नहीं खुला</string>
     <string name="web_problem_detail">पता और अपना इंटरनेट कनेक्शन जाँचें।</string>
-    <string name="web_problem_secure">इस साइट पर सुरक्षित कनेक्शन (https) नहीं है, इसलिए Folio इसे नहीं खोलता। आप इसे अपने ब्राउज़र में खोल सकते हैं।</string>
-    <string name="web_link_refused">Folio इस तरह का लिंक नहीं खोलता</string>
+    <string name="web_problem_secure">इस साइट पर सुरक्षित कनेक्शन (https) नहीं है, इसलिए Moxue इसे नहीं खोलता। आप इसे अपने ब्राउज़र में खोल सकते हैं।</string>
+    <string name="web_link_refused">Moxue इस तरह का लिंक नहीं खोलता</string>
     <string name="web_no_downloads">यहाँ फ़ाइलें डाउनलोड नहीं होतीं। डाउनलोड करने के लिए पेज को अपने ब्राउज़र में खोलें।</string>
-    <string name="web_no_permissions">वेबसाइटें Folio में कैमरा या माइक्रोफ़ोन इस्तेमाल नहीं कर सकतीं</string>
+    <string name="web_no_permissions">वेबसाइटें Moxue में कैमरा या माइक्रोफ़ोन इस्तेमाल नहीं कर सकतीं</string>
     <string name="web_no_app">इस डिवाइस का कोई ऐप इसे नहीं खोल सकता</string>
     <string name="web_gone">पेज ने काम करना बंद कर दिया था और फिर से खोला गया</string>
     <string name="web_outside_title">किसी दूसरे ऐप में खोलें?</string>
@@ -37,7 +37,7 @@
     <string name="web_text_added">टेक्स्ट नोट में जुड़ गया</string>
     <string name="web_text_cut">पेज पर जितना आया, उतना जोड़ दिया गया। बाकी के लिए छोटा हिस्सा चुनें।</string>
     <string name="web_picture_title">यह चित्र नोट में जोड़ें?</string>
-    <string name="web_picture_detail">Folio इसे डाउनलोड करके पेज के बीच में रखता है।</string>
+    <string name="web_picture_detail">Moxue इसे डाउनलोड करके पेज के बीच में रखता है।</string>
     <string name="web_picture_add">चित्र जोड़ें</string>
     <string name="web_picture_adding">चित्र जोड़ा जा रहा है…</string>
     <string name="web_picture_failed">चित्र नहीं जोड़ा जा सका</string>
@@ -52,6 +52,6 @@
     <string name="web_loading">%1$s लोड हो रहा है…</string>
     <string name="web_says">%1$s का संदेश</string>
     <string name="web_says_stop">संदेश रोकें</string>
-    <string name="web_problem_certificate">यह साइट अपनी पहचान साबित नहीं कर सकती: इसका सुरक्षा प्रमाणपत्र मान्य नहीं है। कोई और इसके नाम से धोखा दे सकता है, इसलिए Folio इसे नहीं खोलता।</string>
-    <string name="web_problem_stopped">पेज बार-बार बंद हो रहा था या स्क्रीन को रोके हुए था, इसलिए Folio ने उसे बंद कर दिया।</string>
+    <string name="web_problem_certificate">यह साइट अपनी पहचान साबित नहीं कर सकती: इसका सुरक्षा प्रमाणपत्र मान्य नहीं है। कोई और इसके नाम से धोखा दे सकता है, इसलिए Moxue इसे नहीं खोलता।</string>
+    <string name="web_problem_stopped">पेज बार-बार बंद हो रहा था या स्क्रीन को रोके हुए था, इसलिए Moxue ने उसे बंद कर दिया।</string>
 </resources>

@@ -48,13 +48,13 @@ export async function show(link: Link, app: HTMLElement): Promise<'closed' | 'ag
 		shelf.view.hidden = true; reader.view.hidden = false;
 		link.ask(Ask.open, id);
 	};
-	const close = () => { opened = ''; reader.empty(); link.ask(Ask.open, ''); reader.view.hidden = true; shelf.view.hidden = false; document.title = `${say.library} - Folio`; };
+	const close = () => { opened = ''; reader.empty(); link.ask(Ask.open, ''); reader.view.hidden = true; shelf.view.hidden = false; document.title = `${say.library} - Moxue`; };
 
 	const arrange = (next: Library) => {
 		list = next;
 		uploads.allow(list.all, !!list.add); reader.alone(!list.all, !!list.edit, !!list.pick); shelf.update(list); reader.live(list.live);
 		if (!list.all) { if (list.notes[0] && opened !== list.notes[0].id) void open(list.notes[0].id); }
-		else if (!opened) { shelf.view.hidden = false; document.title = `${say.library} - Folio`; }
+		else if (!opened) { shelf.view.hidden = false; document.title = `${say.library} - Moxue`; }
 		else if (!list.notes.some((note) => note.id === opened)) close();
 	};
 	build();
@@ -187,7 +187,7 @@ function noteView(ask: Asker, files: Downloads, tie: Tie, back: () => void, leav
 		update(next: Note) {
 			const before = note;
 			note = next;
-			title.textContent = note.title; document.title = `${note.title} - Folio`;
+			title.textContent = note.title; document.title = `${note.title} - Moxue`;
 			dot.hidden = dot.dataset.id !== note.id; followButton.hidden = dot.hidden;
 			forget(sheets.splice(note.pages.length));
 			while (sheets.length < note.pages.length) {

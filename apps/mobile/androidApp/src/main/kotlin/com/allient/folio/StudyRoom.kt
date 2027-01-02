@@ -171,8 +171,8 @@ internal fun SplitGrip(panel:StudyPanel,width:Dp,available:Dp,modifier:Modifier)
         },contentAlignment=Alignment.Center){
         Box(Modifier.graphicsLayer{translationX=delta*sign}.fillMaxHeight().width(20.dp),
             contentAlignment=Alignment.Center){
-            Box(Modifier.fillMaxHeight().width(if(dragging)3.dp else 1.dp).background(color.copy(alpha=if(dragging) .9f else .24f)))
-            Box(Modifier.size(if(dragging)9.dp else 6.dp,68.dp).background(color,RoundedCornerShape(6.dp)))
+            Box(Modifier.fillMaxHeight().width(if(dragging) 1.5.dp else 1.dp).background(if(dragging) color.copy(alpha=.6f) else ChromeLine))
+            Box(Modifier.size(if(dragging) 3.5.dp else 3.dp, if(dragging) 40.dp else 32.dp).background(if(dragging) color.copy(alpha=.85f) else FolioColors.ChromeMuted.copy(alpha=.32f), RoundedCornerShape(999.dp)))
         }
     }
 }
@@ -372,6 +372,37 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
         if(uri!=null)io{readInput(ctx,uri)}
     }
     val library=remember { LearningStore(ctx.applicationContext) }
+    val legacyDedupDone = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    fun chatReferencedDocIds(): Set<String> = runCatching {
+        val list = JSONArray(String(history.readFully(), Charsets.UTF_8))
+        buildSet {
+            for (i in 0 until list.length()) {
+                val msgs = list.optJSONObject(i)?.optJSONArray("messages") ?: continue
+                for (j in 0 until msgs.length()) {
+                    val refs = msgs.optJSONObject(j)?.optJSONArray("refMeta") ?: continue
+                    for (k in 0 until refs.length()) {
+                        val id = refs.optJSONObject(k)?.optString("docId").orEmpty()
+                        if (id.isNotEmpty()) add(id)
+                    }
+                }
+            }
+        }
+    }.getOrDefault(emptySet())
+    suspend fun loadCleanSources(message: String = "", selectedDocId: String = ""): JSONObject {
+        val remapped = if (legacyDedupDone.compareAndSet(false, true)) {
+            val protectedIds = withContext(historyIO) { studioArchive.referencedDocIds() + chatReferencedDocIds() }
+            val liveNoteIds = withContext(Dispatchers.Main.immediate) {
+                repo.notebooks.filter { it.deletedAt == 0L }.map { it.id }.toSet()
+            }
+            withContext(learningIO) { library.cleanupLegacyDuplicates(protectedIds, liveNoteIds) }
+        } else emptyMap()
+        return withContext(learningIO) { library.sources(message, selectedDocId, remapped) }
+    }
+    val resourceJump by rememberUpdatedState(jump)
+    val resources=remember { ResourceHub(ctx,scope,learningIO,library,repo,::send) { book ->
+        resourceJump(book,book.pages.first().id)
+    } }
+    ResourceWebWorkspace(resources)
     var importing by remember { mutableStateOf<Job?>(null) }
     fun readAllMemories() = DeckStore(library.readableDatabase).coachSnapshot(windows = false).map { it.first }
     suspend fun buildCoachState(selectedIds: Set<String>?): JSONObject {
@@ -465,18 +496,62 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
         startImport { progress ->
             val added = JSONArray()
             val failed = mutableListOf<String>()
+            var dedupCount = 0
+            var syncedNotes = 0
             val files = uris.take(12)
             for ((index,uri) in files.withIndex()) {
                 val prefix = "第 ${index+1} / ${files.size} 份"
                 progress("$prefix · 正在读取文件")
                 try {
-                    added.put(library.importUri(uri) { progress("$prefix · $it") })
+                    val (fileName, tmp) = library.stageUri(uri) { progress("$prefix · $it") }
+                    try {
+                        progress("$prefix · 正在提取文字")
+                        val fileHash = LearningDeduplicator.sha256Hex(tmp)
+                        val res = library.importFileWithMeta(fileName, tmp, contentHash = fileHash) { progress("$prefix · $it") }
+                        added.put(res.docId)
+                        if (res.deduplicated) dedupCount++
+                        if (ResourceFiles.supportsNotebook(fileName)) {
+                            val existingNote = withContext(Dispatchers.Main.immediate) {
+                                res.refId.takeIf { it.isNotBlank() }?.let { id ->
+                                    repo.notebooks.firstOrNull { it.id == id && it.deletedAt == 0L }
+                                }
+                            }
+                            if (existingNote != null) {
+                                syncedNotes++
+                            } else {
+                                progress("$prefix · 正在同步到主界面手写笔记")
+                                val created = try {
+                                    resourceNotebook(ctx.applicationContext, fileName, tmp)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (created != null) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        repo.saveNotes(listOf(created) + repo.notebooks)
+                                    }
+                                    library.bindNotebook(res.docId, created.id)
+                                    syncedNotes++
+                                }
+                            }
+                        }
+                    } finally {
+                        tmp.delete()
+                    }
                 } catch(e:CancellationException) { throw e }
                 catch(e:Exception) { failed += "$prefix · ${failure(e)}" }
             }
             if (uris.size>12) failed += "一次最多导入 12 份，请再次选择其余资料"
-            val headline = if (uris.isEmpty()) "已取消选择文件" else "已导入 ${added.length()} 份"
-            library.sources((listOf(headline)+failed).joinToString("\n")).put("selectedIds",added)
+            val headline = when {
+                uris.isEmpty() -> "已取消选择文件"
+                added.length() == 0 -> "未能导入所选资料"
+                dedupCount == added.length() && syncedNotes > 0 -> "已复用已有资料 ${dedupCount} 份（已自动去重并置顶勾选）"
+                syncedNotes > 0 -> "已加入主界面笔记与资料库 ${added.length()} 份" + if (dedupCount > 0) "（含 ${dedupCount} 份去重复用）" else ""
+                dedupCount > 0 -> "已导入 ${added.length()} 份（含 ${dedupCount} 份去重复用）"
+                else -> "已导入 ${added.length()} 份"
+            }
+            loadCleanSources((listOf(headline)+failed).joinToString("\n")).put("selectedIds",added)
         }
     }
     fun stop(){
@@ -485,6 +560,7 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
         if(current!=null||drawing!=null)java.util.concurrent.ForkJoinPool.commonPool().execute{current?.stop();drawing?.stop()}
     }
     fun handle(d:JSONObject){
+        if(d.optString("type").startsWith("resource")) return resources.handle(d)
         when(val type=d.optString("type")){
             "ready"->scope.launch{
                 try{
@@ -562,6 +638,8 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
             "openNote" -> {
                 val targetId = d.optString("id")
                 val targetPage = d.optString("pageId")
+                val docId = d.optString("docId")
+                val docName = d.optString("name")
                 val cardId = d.optString("cardId")
                 if (cardId.isNotEmpty()) onOpenCard(cardId)
                 when {
@@ -570,6 +648,23 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                             infiniteCanvas = true, pages = listOf(NotebookPage(template = InfinitePaper("blank").template)))
                         repo.saveNotes(listOf(book) + repo.notebooks)
                         jump(book, book.pages.first().id)
+                    }
+                    docId.isNotEmpty() -> {
+                        val matched = SourceNotebookMatcher.findMatch(repo.notebooks, targetId, docName)
+                        if (matched != null) {
+                            if (matched.id != targetId) {
+                                scope.launch {
+                                    withContext(learningIO) { library.bindNotebook(docId, matched.id) }
+                                    send(withContext(learningIO) { library.sources() })
+                                }
+                            }
+                            jump(matched, matched.lastViewedPageId ?: matched.pages.firstOrNull()?.id.orEmpty())
+                        } else {
+                            val clean = DocumentTitles.clean(docName, "该资料")
+                            val hint = "主界面暂无「$clean」手写笔记，重新导入或从资源站下载即可自动生成"
+                            Toast.makeText(ctx, hint, Toast.LENGTH_SHORT).show()
+                            scope.launch { send(withContext(learningIO) { library.sources(hint) }) }
+                        }
                     }
                     targetId.isNotEmpty() -> {
                         val book = repo.notebooks.find { it.deletedAt == 0L && it.id == targetId }
@@ -725,8 +820,15 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                 deckJob = job
                 job.start()
             }
+            "sources" -> scope.launch {
+                try { send(loadCleanSources()) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    send(jo("type" to "libraryError", "text" to if (e is android.database.sqlite.SQLiteException) failure(e) else "本机资料操作失败，请重新打开资料库"))
+                }
+            }
             "saveSpace","dropSpace","readPassage","restorePassages",
-            "sources","forget","retrieve","collect","deck","readCard","dropCard","grade"->scope.launch {
+            "forget","retrieve","collect","deck","readCard","dropCard","grade"->scope.launch {
                 try { send(withContext(learningIO){library.handle(d)}) }
                 catch(e:CancellationException){throw e}
                 catch(e:Exception){
@@ -1078,9 +1180,54 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
         if(panel.home)panel.mode=0 else panel.minimized=true
     }
     LaunchedEffect(panel.minimized){
-        if(panel.minimized){silence();web?.clearFocus();web?.onPause()}else web?.onResume()
+        if(panel.minimized){silence();web?.clearFocus();web?.onPause();web?.visibility=android.view.View.GONE}
+        else{web?.visibility=android.view.View.VISIBLE;web?.onResume()}
     }
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()){
+    val hostCtx = LocalContext.current
+    val cachedWeb = remember {
+        WebView(hostCtx).apply {
+            layoutParams = android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            this.settings.apply {
+                javaScriptEnabled = true; allowContentAccess = false; allowFileAccess = false
+                blockNetworkLoads = true; domStorageEnabled = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, r: WebResourceRequest) = true
+                override fun shouldInterceptRequest(view: WebView, r: WebResourceRequest): WebResourceResponse {
+                    return if (r.isForMainFrame && r.url.toString() == "$origin/index.html")
+                        WebResourceResponse("text/html", "UTF-8", hostCtx.assets.open(asset))
+                    else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
+                }
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.addWebMessageListener(this, "InkHost", setOf(origin)) { _, msg, _, main, _ ->
+                    if (main) msg.data?.let { s ->
+                        if (s.length > 12_000_000) { error("会话过长，请删除旧对话或缩小附件"); return@let }
+                        scope.launch {
+                            try { handler(withContext(historyIO) { JSONObject(s) }) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { error("无效请求") }
+                        }
+                    }
+                }
+                loadUrl("$origin/index.html")
+            } else Toast.makeText(hostCtx, "请更新 Android System WebView", Toast.LENGTH_LONG).show()
+        }.also { web = it }
+    }
+    DisposableEffect(cachedWeb) {
+        onDispose {
+            (cachedWeb.parent as? android.view.ViewGroup)?.removeView(cachedWeb)
+            if (web === cachedWeb) web = null
+            runCatching { cachedWeb.destroy() }
+        }
+    }
+    // Detach WebView completely from Window hierarchy while minimized so OEM high-refresh
+    // managers (HyperOS/ColorOS/OriginOS/HarmonyOS/OneUI) keep the notebook canvas at full 120/144Hz.
+    if (!panel.minimized) BoxWithConstraints(Modifier.fillMaxSize().imePadding()){
         val density=LocalDensity.current
         val maxW=maxWidth;val maxH=maxHeight
         val floating=panel.mode==3
@@ -1096,7 +1243,7 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                 }
             }
         }
-        Surface(if(panel.minimized)Modifier.size(0.dp) else pos.width(w).height(h),shape=RoundedCornerShape(if(floating)16.dp else 0.dp),color=FolioColors.Surface,shadowElevation=if(panel.minimized)0.dp else 10.dp){
+        Surface(pos.width(w).height(h),shape=RoundedCornerShape(if(floating)16.dp else 0.dp),color=FolioColors.Surface,shadowElevation=10.dp){
             Row{
                 Column(Modifier.weight(1f)){
                     Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().background(FolioColors.Surface).padding(horizontal=6.dp,vertical=2.dp)){
@@ -1119,36 +1266,9 @@ internal fun StudyRoom(panel:StudyPanel,pageId:String="",insert:(StudyInsert)->U
                         if(floating)Text("◢",resize(Modifier.padding(10.dp)),color=FolioColors.Muted)
                     }
                     HorizontalDivider(color=ChromeLine)
-                    AndroidView(modifier=Modifier.fillMaxWidth().weight(1f),factory={context->
-                        WebView(context).apply{
-                            web=this
-                            this.settings.apply{
-                                javaScriptEnabled=true;allowContentAccess=false;allowFileAccess=false
-                                blockNetworkLoads=true;domStorageEnabled=false
-                                mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            }
-                            webViewClient=object:WebViewClient(){
-                                override fun shouldOverrideUrlLoading(view:WebView,r:WebResourceRequest)=true
-                                override fun shouldInterceptRequest(view:WebView,r:WebResourceRequest):WebResourceResponse{
-                                    return if(r.isForMainFrame&&r.url.toString()=="$origin/index.html")
-                                        WebResourceResponse("text/html","UTF-8",context.assets.open(asset))
-                                    else WebResourceResponse("text/plain","UTF-8",ByteArrayInputStream(byteArrayOf()))
-                                }
-                            }
-                            if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
-                                WebViewCompat.addWebMessageListener(this,"InkHost",setOf(origin)){_,msg,_,main,_->
-                                    if(main)msg.data?.let { s->
-                                        if(s.length>12_000_000){error("会话过长，请删除旧对话或缩小附件");return@let}
-                                        scope.launch {
-                                            try{handler(withContext(historyIO){JSONObject(s)})}
-                                            catch(e:CancellationException){throw e}
-                                            catch(_:Exception){error("无效请求")}
-                                        }
-                                    }
-                                }
-                                loadUrl("$origin/index.html")
-                            }else Toast.makeText(context,"请更新 Android System WebView",Toast.LENGTH_LONG).show()
-                        }
+                    AndroidView(modifier=Modifier.fillMaxWidth().weight(1f),factory={
+                        (cachedWeb.parent as? android.view.ViewGroup)?.removeView(cachedWeb)
+                        cachedWeb
                     })
                 }
             }

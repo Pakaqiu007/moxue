@@ -66,7 +66,7 @@ internal class Handshake private constructor(val channel: SecureChannel, val pee
             val input = DataInputStream(from.buffered()); val output = DataOutputStream(to.buffered())
             val one = frame(input)
             val start = MAGIC.size + 1
-            if (one.size < start || !one.copyOf(MAGIC.size).contentEquals(magic)) throw IOException("Not Folio")
+            if (one.size < start || !one.copyOf(MAGIC.size).contentEquals(magic)) throw IOException("Not Moxue")
             val ids = start + one[MAGIC.size].toInt()
             if (ids !in start..one.size || (one.size - ids) % ID != 0) throw IOException("Bad greeting")
             val offered = (ids until one.size step ID).map { one.copyOfRange(it, it + ID).hex() }

@@ -3,3 +3,6 @@
 /classroom/index.html text eol=lf
 /apps/mobile/androidApp/src/main/assets/classroom/index.html -text whitespace=cr-at-eol
 /apps/mobile/androidApp/src/main/assets/classroom/NOTICE.txt text eol=lf
+/classroom/resource-hub.css text eol=lf
+/apps/mobile/androidApp/src/main/assets/office/index.html -text whitespace=cr-at-eol
+/packages/viewer/built/viewer/index.html -text whitespace=cr-at-eol

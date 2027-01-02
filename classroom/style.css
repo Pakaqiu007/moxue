@@ -33,11 +33,12 @@ header b{font-size:14px;font-weight:600;padding-inline:4px}
 
 /* NotebookLM-style centered top segmented pill switcher */
 .nlm-nav{flex:none;display:flex;justify-content:center;padding:10px 12px 6px;background:var(--bg)}
-.nlm-seg{display:inline-flex;align-items:center;background:var(--soft);padding:3px;border-radius:99px;gap:2px;max-width:100%;overflow-x:auto}
-.nlm-seg button{border-radius:99px;padding:5px 18px;min-height:32px;font-size:13px;font-weight:550;color:var(--muted);white-space:nowrap;transition:none}
+.nlm-seg{display:inline-flex;align-items:center;background:var(--soft);padding:3px;border-radius:99px;gap:2px;max-width:100%;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.nlm-seg::-webkit-scrollbar{display:none}
+.nlm-seg button{border-radius:99px;padding:5px 15px;min-height:32px;font-size:13px;font-weight:550;color:var(--muted);white-space:nowrap;flex:0 0 auto;transition:none}
 .nlm-seg button:hover{background:transparent;color:var(--ink)}
 .nlm-seg button.active{background:var(--surface);color:var(--ink);font-weight:650;box-shadow:0 1px 4px rgba(0,0,0,.09)}
-body.light-mode #tab-sources,body.light-mode #tab-studio{display:none}
+body.light-mode #tab-sources,body.light-mode #tab-resources,body.light-mode #tab-studio{display:none}
 body.light-mode .nlm-nav{padding:7px 12px 4px}
 body.light-mode .nlm-seg button{padding:4px 16px;min-height:28px;font-size:12.5px}
 
@@ -240,6 +241,8 @@ button.cite{display:inline;padding:1px 5px;margin:0 2px;font-size:11px;line-heig
 .doc-row label b,.source label b{font-weight:550;word-break:break-word}
 .doc-row .tag{font-size:10.5px;padding:1px 7px;border-radius:6px;background:var(--soft);color:var(--muted);font-weight:600;margin-right:6px}
 .doc-row .tag.note{background:var(--tint);color:var(--link)}
+.doc-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.doc-row button{white-space:nowrap;flex:none}
 .source.excerpt-row{flex-direction:column;align-items:stretch;gap:6px}
 .source summary{font-size:12px;color:var(--muted);cursor:pointer}
 .original{white-space:pre-wrap;font-size:13px;line-height:1.65}
@@ -333,6 +336,9 @@ button.cite{display:inline;padding:1px 5px;margin:0 2px;font-size:11px;line-heig
 .review-box .coach-exp-box .grade-grid{margin-top:8px}
 .paper-item .coach-exp-box,.paper-item .coach-hint-box{overflow-x:auto}
 .paper-draft{resize:vertical}
+@media(max-width:480px){
+ .nlm-seg button{padding:5px 11px;font-size:12.5px}
+}
 @media(max-width:360px){
  #pane-deck .sub-seg button{padding-inline:7px}
  .deck-fields{grid-template-columns:minmax(0,1fr)}
@@ -366,7 +372,7 @@ body.compact .nlm-nav{padding:6px 10px 4px}
  #model{display:none}
  #style{max-width:44%}
  #send{margin-left:auto}
- .nlm-seg button{padding:5px 12px;font-size:12px}
+ .nlm-seg button{padding:4px 9px;font-size:11.5px;min-height:30px}
 }
 @media(prefers-reduced-motion:no-preference){
  button{transition:background-color .14s,color .14s,transform .12s}

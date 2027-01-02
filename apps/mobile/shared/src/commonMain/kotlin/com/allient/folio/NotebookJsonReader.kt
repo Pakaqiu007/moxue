@@ -49,7 +49,7 @@ class NotebookJsonReader(private val fontFileUsable: (String) -> Boolean = { tru
                 while (reader.hasNext()) {
                     val key = reader.nextName()
                     if (key == "pages") {
-                        require(!pagesSeen && reader.peek() == JsonToken.BEGIN_ARRAY) { "Invalid Folio note: pages" }
+                        require(!pagesSeen && reader.peek() == JsonToken.BEGIN_ARRAY) { "Invalid Moxue note: pages" }
                         pagesSeen = true
                         val left = input.remaining
                         input.remaining = Long.MAX_VALUE
@@ -63,7 +63,7 @@ class NotebookJsonReader(private val fontFileUsable: (String) -> Boolean = { tru
                 input.drain()
             } finally { input.close() }
         }
-        require(pagesSeen) { "Invalid Folio note: missing pages" }
+        require(pagesSeen) { "Invalid Moxue note: missing pages" }
         visit(metadata)
         BudgetedSource(open(), Long.MAX_VALUE, onExceeded).let { input ->
             try {
@@ -229,9 +229,17 @@ class NotebookJsonReader(private val fontFileUsable: (String) -> Boolean = { tru
                 fontFiles(text), text.optInt("fill", 0), text.number("cardScale", 1f, .0001f, 1f))
         }
         val images = page.objects("images").map { image ->
+            val maxImageSpan = if (note.optBoolean("infiniteCanvas", false)) 100000f else 1f
+            val left = image.unit("cropLeft")
+            val top = image.unit("cropTop")
+            val right = image.unit("cropRight", 1f)
+            val bottom = image.unit("cropBottom", 1f)
+            val valid = right - left >= .0799999f && bottom - top >= .0799999f
             InkImage(image.id(), image.optString("path", ""), image.coordinate("x", note, .1f), image.coordinate("y", note, .1f),
-                image.number("width", .6f, .001f, 1f), image.number("height", .4f, .001f / scale, 1f), image.layer(),
-                image.number("rotation", 0f, -360f, 360f), image.optBoolean("flipX", false), image.optBoolean("flipY", false), image.number("z", 0f, -1e6f, 1e6f), image.gaps(4096.0))
+                image.number("width", .6f, 1e-9f, maxImageSpan), image.number("height", .4f, 1e-9f, maxImageSpan), image.layer(),
+                image.number("rotation", 0f, -360f, 360f), image.optBoolean("flipX", false), image.optBoolean("flipY", false), image.number("z", 0f, -1e6f, 1e6f), image.gaps(4096.0),
+                if (valid) left else 0f, if (valid) top else 0f, if (valid) right else 1f, if (valid) bottom else 1f,
+                image.optBoolean("transparentWhite", false))
         }
         val blocks = page.objects("blocks").map { block ->
             fun fractions(key: String) = block.optArray(key)?.let { a -> (0 until a.length).map { a.optDouble(it, 0.0).toFloat().coerceIn(.001f, 1f) } }.orEmpty()

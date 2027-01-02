@@ -167,6 +167,9 @@ internal enum class InkIcon(val path: String) {
     RainClass("M6.5 14.5 A4 4 0 0 1 7 6.6 A5.2 5.2 0 0 1 17.2 7.5 A3.5 3.5 0 0 1 17.5 14.5 H6.5 M9 17.5 L8 20.5 M13 17.5 L12 20.5 M17 17.5 L16 20.5"),
     Screenshot("M3 8 V5 Q3 3 5 3 H8 M16 3 H19 Q21 3 21 5 V8 M21 16 V19 Q21 21 19 21 H16 M8 21 H5 Q3 21 3 19 V16 M8 8 H16 V16 H8 Z"),
     HomeBack("M13 12 H3 M3 17.67 V19 A2 2 0 0 0 5 21 H19 A2 2 0 0 0 21 19 V5 A2 2 0 0 0 19 3 H5 A2 2 0 0 0 3 5 V6.33 M7 8 L3 12 L7 16"),
+    SavePage("M5 3 H15 L19 7 V21 H5 Z M15 3 V7 H19 M12 10 V17 M9 14 L12 17 L15 14"),
+    SidebarToggle("M4 4 H20 A1 1 0 0 1 21 5 V19 A1 1 0 0 1 20 20 H4 A1 1 0 0 1 3 19 V5 A1 1 0 0 1 4 4 Z M9 4 V20 M5.5 8.5 H7 M5.5 12 H7 M5.5 15.5 H7"),
+    BookmarkFilled("M6 3 H18 V22 L12 17 L6 22 Z"),
 }
 
 /**
@@ -248,7 +251,7 @@ internal fun InkSymbol(icon: InkIcon, modifier: Modifier = Modifier, color: Colo
     val path = remember(icon) { PathParser().parsePathString(icon.path).toPath() }
     Canvas(modifier.size(22.dp)) {
         scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
-            if (icon == InkIcon.Fill) {
+            if (icon == InkIcon.Fill || icon == InkIcon.BookmarkFilled) {
                 path.fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
                 drawPath(path, color)
             } else drawPath(path, color, style = Stroke(1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -396,4 +399,3 @@ internal fun Modifier.horizontalFadeEdges(state: androidx.compose.foundation.laz
         if (state.canScrollForward) drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(FolioColors.Scrim, Color.Transparent), size.width - width, size.width),
             topLeft = Offset(size.width - width, 0f), size = androidx.compose.ui.geometry.Size(width, size.height), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
     }
-

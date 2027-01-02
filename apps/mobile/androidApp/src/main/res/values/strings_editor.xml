@@ -220,7 +220,7 @@
     <string name="editor_add_link">Add link</string>
     <string name="editor_save_pdf">Save PDF</string>
     <string name="editor_save_png">Save PNG</string>
-    <string name="editor_save_backup">Save Folio backup (.folio)</string>
+    <string name="editor_save_backup">Save Moxue backup</string>
     <string name="editor_save_backup_detail">Editable notebook including local media</string>
     <string name="editor_share_pdf">Share PDF</string>
     <string name="editor_choose_pdf_pages">Choose pages for a PDF…</string>
@@ -445,7 +445,7 @@
     <string name="editor_font_open_site">Open Google Fonts</string>
     <string name="editor_font_step2">Download it</string>
     <string name="editor_font_step2_detail">Open the font, tap “Get font”, then “Download all”. The file goes to your Downloads folder. You don\'t need to open or unzip it.</string>
-    <string name="editor_font_step3">Add it to Folio</string>
+    <string name="editor_font_step3">Add it to Moxue</string>
     <string name="editor_font_step3_detail">Come back here, tap the button and pick the file you downloaded: ZIP, TTF or OTF.</string>
     <string name="editor_font_choose_file">Choose the file</string>
     <string name="editor_font_zip_empty">There is no TTF or OTF font inside that ZIP.</string>
@@ -453,7 +453,7 @@
     <string name="editor_font_remove">Remove %1$s</string>
     <string name="editor_font_not_font">That file isn\'t a TrueType or OpenType font.</string>
     <string name="editor_font_too_large">The font is larger than %1$d MB.</string>
-    <string name="editor_font_unreadable">Folio couldn\'t read that file. Try again.</string>
+    <string name="editor_font_unreadable">Moxue couldn\'t read that file. Try again.</string>
     <string name="editor_beautify">Beautify handwriting</string>
     <string name="editor_beautify_short">Beautify</string>
     <string name="editor_beautify_size">Text size</string>
@@ -463,7 +463,7 @@
     <string name="editor_beautify_second_none">None</string>
     <string name="editor_beautify_off">Turn off Beautify</string>
     <string name="editor_beautify_setup_title">Turn on Beautify</string>
-    <string name="editor_beautify_setup_text">Beautify turns your handwriting into neat text as you write. To read it, Folio first needs to download your language.</string>
+    <string name="editor_beautify_setup_text">Beautify turns your handwriting into neat text as you write. To read it, Moxue first needs to download your language.</string>
     <string name="editor_beautify_setup_size">About 20 MB, only once. Your notes stay on this device.</string>
     <string name="editor_beautify_setup_downloading">Downloading %1$s…</string>
     <string name="editor_beautify_setup_offline">You’re offline. Connect to the internet and try again.</string>

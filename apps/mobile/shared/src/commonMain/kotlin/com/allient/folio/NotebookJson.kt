@@ -138,6 +138,11 @@ object NotebookJson {
             json.field("width", finite(image.width, .6f).toDouble()).field("height", finite(image.height, .4f).toDouble()).field("layerId", image.layerId)
             json.field("rotation", finite(image.rotation).toDouble()).field("flipX", image.flipX).field("flipY", image.flipY).field("z", finite(image.z).toDouble())
             writeGaps(json, image.gaps)
+            if (image.cropLeft != 0f || image.cropTop != 0f || image.cropRight != 1f || image.cropBottom != 1f) {
+                json.field("cropLeft", image.cropLeft.toDouble()).field("cropTop", image.cropTop.toDouble())
+                json.field("cropRight", image.cropRight.toDouble()).field("cropBottom", image.cropBottom.toDouble())
+            }
+            if (image.transparentWhite) json.field("transparentWhite", true)
             json.endObject()
         }
         json.endArray()

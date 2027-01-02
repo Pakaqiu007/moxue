@@ -21,7 +21,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import knotes.shared.generated.resources.Res
-import knotes.shared.generated.resources.allient_logo
 import knotes.shared.generated.resources.folio_icon_primary
 import knotes.shared.generated.resources.folio_symbol
 import knotes.shared.generated.resources.geist_bold
@@ -126,7 +125,3 @@ fun FolioSymbol(modifier: Modifier = Modifier, color: Color = FolioBrand.Sage) =
 @Composable
 fun FolioIcon(modifier: Modifier = Modifier) =
     MoxueMarkBadge(modifier, cornerFraction = 0.22f)
-
-/** Allient wordmark (the company that maintains Folio), as shown in About. */
-@Composable
-fun AllientLogo(modifier: Modifier = Modifier) = Image(painterResource(Res.drawable.allient_logo), "Allient", modifier)

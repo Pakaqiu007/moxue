@@ -167,7 +167,7 @@ internal class OfficeRenderer(private val context: Context) {
             val media = PrintAttributes.MediaSize("folio-office", "Document", (widthPt / 72.0 * 1000).roundToInt(), (heightPt / 72.0 * 1000).roundToInt())
             val attributes = PrintAttributes.Builder()
                 .setMediaSize(media)
-                .setResolution(PrintAttributes.Resolution("folio", "Folio", 300, 300))
+                .setResolution(PrintAttributes.Resolution("folio", "Moxue", 300, 300))
                 .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
                 .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
                 .build()

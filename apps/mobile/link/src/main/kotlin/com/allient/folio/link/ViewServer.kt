@@ -58,7 +58,7 @@ interface ViewerSide {
  * With [offline] on, the same web app ([page]) also comes from here, for a computer without internet. Somebody on the
  * network could then change it on its way, so it is off unless the person asks for it.
  */
-class ViewServer(private val side: ViewerSide, port: Int, private val site: String, private val testing: Boolean, private val page: () -> ByteArray) : Closeable {
+class ViewServer(private val side: ViewerSide, port: Int, private val site: String?, private val testing: Boolean, private val page: () -> ByteArray) : Closeable {
     private val server = try { ServerSocket(port, 8) } catch (_: IOException) { ServerSocket(0, 8) }
     val port: Int get() = server.localPort
     @Volatile var offline = false

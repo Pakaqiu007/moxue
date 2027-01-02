@@ -145,7 +145,7 @@ internal class BrowserShare(private val context: Context, private val post: (() 
 
     fun start() {
         if (server != null) return
-        val next = try { ViewServer(this, ViewServer.PORT, SITE, context.packageName.endsWith(".dev")) { context.assets.open("viewer/index.html").use { it.readBytes() } } }
+        val next = try { ViewServer(this, ViewServer.PORT, null, context.packageName.endsWith(".dev")) { context.assets.open("viewer/index.html").use { it.readBytes() } } }
         catch (_: java.io.IOException) { state = ShareState.Failed; return }
         ReceivedBooks.clean(context)
         next.offline = offline; next.start(); server = next
@@ -348,7 +348,6 @@ internal class BrowserShare(private val context: Context, private val post: (() 
     override fun takeFile(about: String, file: File) = shared.let { now -> AddedFile.take(about, file, now.library.activeFolders.takeIf { now.only == null }, importNotebook, importBook) }
 
     companion object {
-        const val SITE = "https://folio.allient.io"
         private const val PAGE_SCALE = 1.4f
         private const val THUMB_SCALE = .3f
         private const val COVER_WIDTH = 360
@@ -526,7 +525,7 @@ internal fun CodeAnswers(tag: String, ready: Boolean, onAnswer: (Boolean) -> Uni
 }
 
 /** Where the desktop app is downloaded. */
-internal const val DESKTOP_PAGE = "folio.allient.io/desktop"
+internal const val DESKTOP_PAGE = "github.com/Pakaqiu007/moxue/releases"
 
 /** This device and the other one, with a line between them. */
 @Composable
@@ -614,9 +613,10 @@ private fun BrowserShareContent(share: BrowserShare, allowed: Boolean, onCompute
                 else if (watching == null) Column(Modifier.padding(top = 20.dp, bottom = 8.dp), Arrangement.spacedBy(16.dp)) {
                     var step = 1
                     ShareStep(step++, stringResource(R.string.share_step_wifi))
-                    ShareStep(step++, stringResource(R.string.share_step_open)) { Address(if (share.offline) share.offlineAddress.orEmpty() else "folio.allient.io/view", "browser-share-site") }
-                    if (!share.offline) ShareStep(step++, stringResource(R.string.share_step_type)) { Address(address, "browser-share-address") }
-                    ShareStep(step, stringResource(R.string.share_step_code, stringResource(R.string.link_yes)))
+                    if (share.offline) {
+                        ShareStep(step++, stringResource(R.string.share_step_open)) { Address(share.offlineAddress.orEmpty(), "browser-share-site") }
+                        ShareStep(step, stringResource(R.string.share_step_code, stringResource(R.string.link_yes)))
+                    }
                 }
                 if (share.canChooseAll) Choice(stringResource(R.string.share_all), stringResource(R.string.share_all_detail), share.all, "browser-share-all", share::changeAll)
                 if (state !is ShareState.Watching) Choice(stringResource(R.string.share_offline), stringResource(R.string.share_offline_detail), share.offline, "browser-share-offline", share::changeOffline)
