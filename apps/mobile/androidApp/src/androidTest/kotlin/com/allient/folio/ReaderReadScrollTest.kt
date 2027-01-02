@@ -1,5 +1,6 @@
 package com.allient.folio
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
 import android.graphics.pdf.PdfDocument
@@ -22,8 +23,24 @@ import java.util.UUID
 
 /** Continuous PDF scroll in Read mode: one finger always scrolls the book, whatever happened before (GitHub issue 13). */
 class ReaderReadScrollTest {
-    @org.junit.Before fun longIdle() { FastScrollMetrics.idleMillis = 6_000 }
-    @org.junit.After fun defaultIdle() { FastScrollMetrics.idleMillis = FastScrollMetrics.DEFAULT_IDLE_MILLIS }
+    private var savedFlags = 0
+    @org.junit.Before fun longIdle() {
+        FastScrollMetrics.idleMillis = 6_000
+        val automation = instrumentation.uiAutomation
+        val info = automation.serviceInfo
+        savedFlags = info.flags
+        // Request IDs before the reader opens. Reconfiguring the service in the
+        // polling loop repeatedly discards the tree containing the short-lived thumb.
+        val wanted = savedFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        if (wanted != savedFlags) automation.serviceInfo = info.apply { flags = wanted }
+    }
+    @org.junit.After fun defaultIdle() {
+        FastScrollMetrics.idleMillis = FastScrollMetrics.DEFAULT_IDLE_MILLIS
+        val automation = instrumentation.uiAutomation
+        val info = automation.serviceInfo
+        if (info.flags != savedFlags) automation.serviceInfo = info.apply { flags = savedFlags }
+    }
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val metrics get() = instrumentation.targetContext.resources.displayMetrics
@@ -112,7 +129,6 @@ class ReaderReadScrollTest {
     /** Looks through every window: the reader's controls are a window of their own above the book. */
     private fun find(id: String): AccessibilityNodeInfo? {
         val automation = instrumentation.uiAutomation
-        automation.serviceInfo = automation.serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         return find(id, automation.rootInActiveWindow) ?: automation.windows.firstNotNullOfOrNull { window -> window.root?.let { find(id, it) } }
     }
 
@@ -126,21 +142,25 @@ class ReaderReadScrollTest {
     private fun dp(value: Float) = value * metrics.density
 
     /**
-     * Moves the book so the handle shows; true when it was found. It is there only for a moment after the book moves,
+     * Return the actual target when it first appears. It is there only for a moment after the book moves,
      * so a try that finds it gone (a cold start is slow) moves the book again.
      */
-    private fun bringUpHandle(scenario: ActivityScenario<ReaderActivity>): Boolean {
+    private fun bringUpHandle(scenario: ActivityScenario<ReaderActivity>): android.graphics.Rect {
         repeat(3) {
-            drag(.5f, .55f, .45f)
+            // Observe the transient target immediately. Waiting for PDF tiles and the
+            // render queue to become idle first can outlive the handle itself.
+            drag(.5f, .55f, .45f, settle = false)
             val deadline = SystemClock.uptimeMillis() + 3_000
-            while (SystemClock.uptimeMillis() < deadline) { if (handleBounds() != null) return true; Thread.sleep(50) }
+            while (SystemClock.uptimeMillis() < deadline) {
+                handleBounds()?.takeUnless { it.isEmpty }?.let { return it }
+                Thread.sleep(50)
+            }
         }
-        return false
+        throw AssertionError("No scroll handle on pages ${onScreen(scenario)}. ${describe()}")
     }
 
     @Test fun theHandleIsAWideTallTarget() = inRead { scenario ->
-        bringUpHandle(scenario)
-        val b = requireNotNull(handleBounds())
+        val b = bringUpHandle(scenario)
         assertTrue("Wide enough to grip: ${b.width() / metrics.density} dp", b.width() >= dp(56f))
         assertTrue("Tall enough to grip: ${b.height() / metrics.density} dp", b.height() >= dp(72f))
     }
@@ -148,7 +168,7 @@ class ReaderReadScrollTest {
     @Test fun theHandleShowsOnlyWhileTheBookMovesAndFadesSoonAfter() = inRead { scenario ->
         // The real time is 1.5 s; this leaves room for the test to look in between.
         FastScrollMetrics.idleMillis = 3_000
-        assertTrue("There while the book was moving", bringUpHandle(scenario))
+        bringUpHandle(scenario)
         await(6000) { handleBounds() == null }
         assertTrue("Gone soon after the book stopped", handleBounds() == null)
     }
@@ -164,14 +184,13 @@ class ReaderReadScrollTest {
         FastScrollMetrics.idleMillis = 2_000
         bringUpHandle(scenario)
         await(8000) { handleBounds() == null }
-        hold(.985f, .5f, 80)
+        hold(.985f, .5f, 80, settle = false)
         await { handleBounds() != null }
     }
 
     @Test fun theHandleStaysWhileAFingerRestsOnIt() = inRead { scenario ->
         FastScrollMetrics.idleMillis = 4_000
-        bringUpHandle(scenario)
-        val b = requireNotNull(handleBounds())
+        val b = bringUpHandle(scenario)
         val x = b.exactCenterX() / metrics.widthPixels; val y = b.exactCenterY() / metrics.heightPixels
         val down = SystemClock.uptimeMillis()
         send(down, MotionEvent.ACTION_DOWN, listOf(x to y))
@@ -183,8 +202,7 @@ class ReaderReadScrollTest {
     }
 
     @Test fun aGripBesideTheVisibleThumbStillDragsTheBook() = inRead { scenario ->
-        bringUpHandle(scenario)
-        val b = requireNotNull(handleBounds())
+        val b = bringUpHandle(scenario)
         // Left part of the target: well away from the slim thumb that is drawn at its right end.
         val x = (b.left + dp(8f)) / metrics.widthPixels; val y = b.exactCenterY() / metrics.heightPixels
         drag(x, y, .93f)
@@ -201,7 +219,7 @@ class ReaderReadScrollTest {
     }
 
     @Test fun aShortBookStillGetsAHandle() = inRead(pageCount = 3) { scenario ->
-        bringUpHandle(scenario)
+        assertTrue(bringUpHandle(scenario).height() > 0)
     }
 
 
@@ -275,20 +293,20 @@ class ReaderReadScrollTest {
         instrumentation.uiAutomation.injectInputEvent(event, true); event.recycle()
     }
 
-    private fun drag(x: Float, from: Float, to: Float, tool: Int = MotionEvent.TOOL_TYPE_FINGER) {
+    private fun drag(x: Float, from: Float, to: Float, tool: Int = MotionEvent.TOOL_TYPE_FINGER, settle: Boolean = true) {
         val down = SystemClock.uptimeMillis()
         send(down, MotionEvent.ACTION_DOWN, listOf(x to from), tool)
         for (step in 1..20) { send(down, MotionEvent.ACTION_MOVE, listOf(x to from + (to - from) * step / 20f), tool); Thread.sleep(12) }
         repeat(8) { send(down, MotionEvent.ACTION_MOVE, listOf(x to to), tool); Thread.sleep(20) }
         send(down, MotionEvent.ACTION_UP, listOf(x to to), tool)
-        Thread.sleep(700); instrumentation.waitForIdleSync()
+        if (settle) { Thread.sleep(700); instrumentation.waitForIdleSync() }
     }
 
-    private fun hold(x: Float, y: Float, ms: Long) {
+    private fun hold(x: Float, y: Float, ms: Long, settle: Boolean = true) {
         val down = SystemClock.uptimeMillis()
         send(down, MotionEvent.ACTION_DOWN, listOf(x to y)); Thread.sleep(ms)
         send(down, MotionEvent.ACTION_UP, listOf(x to y))
-        Thread.sleep(700); instrumentation.waitForIdleSync()
+        if (settle) { Thread.sleep(700); instrumentation.waitForIdleSync() }
     }
 
     /** Two fingers on the same row at [a] and [b] width fractions move to [c] and [d]. */

@@ -53,11 +53,22 @@ internal fun renderCoachDiagram(diagram: InkDiagram, widthPx: Int = 1200, height
     val bottomMargin = (if (diagram.caption.isNotBlank()) 66f else 36f) * scaleUnit
     val sideMargin = 54f * scaleUnit
 
+    fun fitLabel(raw: String, paint: Paint, maxWidth: Float): String {
+        val single = CoachMathText.visibleSymbols(formatMathPlain(raw).replace('\n',' ').trim(),paint::hasGlyph)
+        if (paint.measureText(single) <= maxWidth) return single
+        var limit = single.length
+        while (limit > 2) {
+            limit = (limit * .84f).toInt()
+            val preview = CoachMathText.visibleSymbols(coachMathPreview(raw,limit),paint::hasGlyph)
+            if (paint.measureText(preview) <= maxWidth) return preview
+        }
+        return "…"
+    }
     if (diagram.title.isNotBlank()) {
-        canvas.drawText(formatMathPlain(diagram.title).take(48), w * 0.5f, 48f * scaleUnit, titlePaint)
+        canvas.drawText(fitLabel(diagram.title,titlePaint,w - 36f * scaleUnit), w * 0.5f, 48f * scaleUnit, titlePaint)
     }
     if (diagram.caption.isNotBlank()) {
-        canvas.drawText(formatMathPlain(diagram.caption).take(64), w * 0.5f, h - 24f * scaleUnit, captionPaint)
+        canvas.drawText(fitLabel(diagram.caption,captionPaint,w - 36f * scaleUnit), w * 0.5f, h - 24f * scaleUnit, captionPaint)
     }
 
     val plotRect = RectF(sideMargin, topMargin, w - sideMargin, h - bottomMargin)
@@ -135,9 +146,12 @@ internal fun renderCoachDiagram(diagram: InkDiagram, widthPx: Int = 1200, height
         textPaint.textSize = sizePx
         textPaint.textAlign = align
         textPaint.color = color
-        val clampedX = x.coerceIn(22f * scaleUnit, w - 22f * scaleUnit)
+        val pad = 22f * scaleUnit
+        val clean = fitLabel(text,textPaint,w - 2f * pad)
+        val width = textPaint.measureText(clean)
+        val left = when (align) { Paint.Align.CENTER -> width / 2; Paint.Align.RIGHT -> width; else -> 0f }
+        val clampedX = x.coerceIn(pad + left,max(pad + left,w - pad - (width - left)))
         val clampedY = y.coerceIn(topMargin * 0.65f, h - 18f * scaleUnit)
-        val clean = formatMathPlain(text)
         canvas.drawText(clean, clampedX, clampedY, haloPaint)
         canvas.drawText(clean, clampedX, clampedY, textPaint)
     }

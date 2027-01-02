@@ -1,0 +1,104 @@
+微积分	\lim_{x\to 0}\frac{\sin x}{x}=1
+微积分	\lim_{n\to\infty}\left(1+\frac{1}{n}\right)^n=e
+微积分	\frac{\mathrm{d}}{\mathrm{d}x}\ln x=\frac{1}{x},\quad x>0
+微积分	\int_0^\pi \sin x\,\mathrm{d}x=2
+微积分	\iint_D(x^2+y^2)\,\mathrm{d}x\,\mathrm{d}y
+微积分	\iiint_V \rho\,\mathrm{d}V=M
+微积分	\sum_{n=0}^{\infty}\frac{x^n}{n!}=e^x
+微积分	\prod_{k=1}^{n}k=n!
+微积分	\frac{\partial^2 f}{\partial x\,\partial y}=\frac{\partial^2 f}{\partial y\,\partial x}
+微积分	\sqrt[3]{\frac{x^2+1}{1+\sqrt{x}}}
+微积分	f(x)=\begin{cases}x^2&x\geq0\\-x&x<0\end{cases}
+微积分	\int_a^b f'(t)\,\mathrm{d}t=\left.f(t)\right|_a^b
+线性代数	A=\begin{pmatrix}1&2\\3&4\end{pmatrix},\quad A^{\mathsf T}=\begin{bmatrix}1&3\\2&4\end{bmatrix}
+线性代数	\begin{vmatrix}1&2\\3&4\end{vmatrix}=1\times 4-2\times 3=-2
+线性代数	\left[\begin{array}{rr|r}1&2&5\\3&4&11\end{array}\right]\xrightarrow{R_2-3R_1}\left[\begin{array}{rr|r}1&2&5\\0&-2&-4\end{array}\right]
+线性代数	\det(A-\lambda I)=0,\quad A^{-1}A=I
+线性代数	\begin{bmatrix}a_{11}&\cdots&a_{1n}\\\vdots&\ddots&\vdots\\a_{n1}&\cdots&a_{nn}\end{bmatrix}
+线性代数	\lVert u+v\rVert\le\lVert u\rVert+\lVert v\rVert
+线性代数	\langle u,v\rangle=u^\top v,\quad u\perp v
+线性代数	\operatorname{rank}A+\dim\ker A=n
+线性代数	\begin{aligned}2x+y&=5\\x-y&=1\end{aligned}
+线性代数	\vec{u}\cdot\vec{v}=|\vec{u}|\,|\vec{v}|\cos\theta
+概率统计	P(A\mid B)=\frac{P(A\cap B)}{P(B)},\quad P(B)>0
+概率统计	\Pr(X=k)=\binom{n}{k}p^k(1-p)^{n-k}
+概率统计	X\sim\mathcal{N}(\mu,\sigma^2)
+概率统计	\mathbb{E}[X]=\sum_i x_i p_i
+概率统计	\operatorname{Var}(X)=\mathbb E[X^2]-\mathbb E[X]^2
+概率统计	f(x)=\frac{1}{\sqrt{2\pi}\sigma}e^{-\frac{(x-\mu)^2}{2\sigma^2}}
+概率统计	\bar{x}=\frac{1}{n}\sum_{i=1}^n x_i
+概率统计	\hat{\theta}\xrightarrow{P}\theta,\quad \alpha=5\%
+概率统计	\sum_{k=0}^{n}\binom{n}{k}=2^n
+概率统计	\operatorname{Cov}(X,Y)=\mathbb{E}[XY]-\mathbb{E}[X]\mathbb{E}[Y]
+集合与逻辑	\mathbb{N}\subseteq\mathbb{Z}\subset\mathbb{Q}\subset\mathbb{R}\subset\mathbb{C}
+集合与逻辑	A\cup B,\quad A\cap B,\quad A\setminus B,\quad\varnothing
+集合与逻辑	\forall x\in\mathbb R,\quad\exists n\in\mathbb N:\ n>x
+集合与逻辑	x\notin A\iff x\in A^c,\quad A\subsetneq B
+集合与逻辑	\neg(p\land q)\Leftrightarrow(\neg p)\lor(\neg q)
+集合与逻辑	\bigcup_{i=1}^n A_i\supseteq\bigcap_{i=1}^n A_i
+集合与逻辑	f:X\to Y,\quad x\mapsto f(x)
+集合与逻辑	\lfloor x\rfloor\le x\le\lceil x\rceil
+集合与逻辑	\left\{x\in\mathbb{R}\mid x\ne 0\right\}
+集合与逻辑	a\equiv b\pmod{n},\quad n\mid(a-b)
+字母与符号	\alpha\;\beta\;\gamma\;\delta\;\epsilon\;\varepsilon\;\zeta\;\eta\;\theta\;\vartheta
+字母与符号	\iota\;\kappa\;\lambda\;\mu\;\nu\;\xi\;\pi\;\rho\;\sigma\;\tau
+字母与符号	\upsilon\;\phi\;\varphi\;\chi\;\psi\;\omega\;\varrho\;\varpi
+字母与符号	\Gamma\quad\Delta\quad\Theta\quad\Lambda\quad\Xi\quad\Pi\quad\Sigma\quad\Upsilon\quad\Phi\quad\Psi\quad\Omega
+字母与符号	\pm\ \mp\ \times\ \div\ \cdot\ \circ\ \oplus\ \otimes\ \odot
+字母与符号	\approx\ \sim\ \simeq\ \cong\ \propto\ \equiv\ \ne\ \leq\ \geq\ \ll\ \gg
+字母与符号	\leftarrow\ \rightarrow\ \leftrightarrow\ \Rightarrow\ \Leftrightarrow\ \uparrow\ \downarrow\ \mapsto
+字母与符号	\overrightarrow{AB}+\overrightarrow{BC}=\overrightarrow{AC}
+字母与符号	\triangle ABC,\quad\angle ABC=90^\circ,\quad AB\parallel CD
+字母与符号	z=a+bi,\quad\overline{z}=a-bi,\quad |z|=\sqrt{a^2+b^2}
+力学	\sum_i\vec{F}_i=m\vec{a}
+力学	\vec{p}=m\vec{v},\quad\vec{F}=\frac{\mathrm{d}\vec{p}}{\mathrm{d}t}
+力学	\vec{\tau}=\vec{r}\times\vec{F},\quad\vec{L}=\vec{r}\times\vec{p}
+力学	W=\int_A^B\vec{F}\cdot\mathrm{d}\vec{r}
+力学	E_k=\frac{1}{2}mv^2,\quad E_p=mgh
+力学	F=G\frac{m_1m_2}{r^2}
+力学	x(t)=x_0+v_0t+\frac{1}{2}at^2
+力学	\ddot{x}+\omega_0^2x=0,\quad\dot{x}=v
+力学	a_c=\frac{v^2}{r}=\omega^2 r
+力学	g\approx9.81\,\mathrm{m\,s^{-2}}
+电磁学	\vec{F}=q(\vec{E}+\vec{v}\times\vec{B})
+电磁学	\nabla\cdot\vec{E}=\frac{\rho}{\varepsilon_0}
+电磁学	\nabla\times\vec{E}=-\frac{\partial\vec{B}}{\partial t}
+电磁学	\nabla\times\vec B=\mu_0\vec J+\mu_0\varepsilon_0\frac{\partial\vec E}{\partial t}
+电磁学	\oiint_S\vec{E}\cdot\mathrm{d}\vec{S}=\frac{Q_{\mathrm{in}}}{\varepsilon_0}
+电磁学	\oint_C\vec B\cdot\mathrm{d}\vec l=\mu_0 I
+电磁学	\mathcal{E}=-\frac{\mathrm{d}\Phi_B}{\mathrm{d}t}
+电磁学	\frac{1}{2}CU^2=\frac{Q^2}{2C}
+电磁学	Z=R+\mathrm{i}\left(\omega L-\frac{1}{\omega C}\right)
+电磁学	R=4.7\,\mathrm{k}\Omega,\quad C=22\,\mu\mathrm{F}
+热学与光学	pV=nRT,\quad\Delta U=Q-W
+热学与光学	\Delta S=\int_i^f \frac{\delta Q_{\mathrm{rev}}}{T}
+热学与光学	\eta=1-\frac{T_c}{T_h},\quad T_h>T_c
+热学与光学	\langle E_k\rangle=\frac{3}{2}k_{\mathrm B}T
+热学与光学	\lambda=\frac{v}{\nu},\quad k=\frac{2\pi}{\lambda}
+热学与光学	y=A\cos(kx-\omega t+\varphi)
+热学与光学	n_1\sin\theta_1=n_2\sin\theta_2
+热学与光学	d\sin\theta=m\lambda,\quad m=0,\pm1,\pm2,\ldots
+热学与光学	\frac{1}{u}+\frac{1}{v}=\frac{1}{f}
+热学与光学	I=I_0\cos^2\theta,\quad\lambda=589\,\mathrm{nm}
+近代物理	E_0=mc^2,\quad E^2=p^2c^2+m^2c^4
+近代物理	\gamma=\frac{1}{\sqrt{1-v^2/c^2}}
+近代物理	E=h\nu=\hbar\omega,\quad\lambda=\frac{h}{p}
+近代物理	\mathrm{i}\hbar\frac{\partial\psi}{\partial t}=\hat H\psi
+近代物理	-\frac{\hbar^2}{2m}\nabla^2\psi+V\psi=E\psi
+近代物理	\langle\psi\mid\psi\rangle=1
+近代物理	\Delta x\,\Delta p_x\ge\frac{\hbar}{2}
+近代物理	\int_{-\infty}^{+\infty}|\psi(x)|^2\,\mathrm{d}x=1
+近代物理	c=2.99792458\times10^8\,\mathrm{m/s}
+近代物理	e=1.602176634\times10^{-19}\,\mathrm C
+物理记号	\dv{x}{t}=v,\quad\dv[2]{x}{t}=a
+物理记号	\pdv{V}{x}=-E_x,\quad\pdv[2]{u}{t}=c^2\pdv[2]{u}{x}
+物理记号	\bra{\psi}\hat{H}\ket{\psi}=\langle H\rangle
+物理记号	\abs{z}^2=z\bar z,\quad\norm{\vec v}=\sqrt{\vec v\cdot\vec v}
+物理记号	\SI{9.81}{\metre\per\second\squared}
+物理记号	\SI{1.2e-3}{\ampere},\quad\SI{22}{\micro\farad}
+物理记号	T=\SI{25}{\degreeCelsius},\quad \theta=45^{\circ}
+物理记号	\vec E=-\grad V,\quad\curl\vec E=-\pdv{\vec B}{t}
+物理记号	\vb{F}=m\vb{a},\quad \vb{p}=m\vb{v}
+物理记号	\braket{\phi|\psi},\quad\bra{\phi}A\ket{\psi}
+物理记号	\qty{3.2}{\kilo\ohm},\quad\unit{\newton\metre}
+物理记号	\qty(\frac{p}{m})^2,\quad\Re z+i\Im z=z

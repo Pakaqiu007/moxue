@@ -9,19 +9,19 @@ internal class CoachFailure(val error: InkError) : Exception()
 
 /** One session per editor, shared across pages. Limit counts attempted image requests including retries. */
 internal class InkTutorSession(
-    limit: Int,
+    limit: Int?,
     private val transport: CoachTransport,
     private val render: suspend (InkSheet,List<InkStepBox>) -> String,
     private val transcribe: suspend (List<InkStroke>) -> String,
     private val ocr: (suspend (InkSheet) -> String)? = null,
     private val renderRegion: (suspend (InkSheet, InkAction) -> InkRenderedRegion)? = null,
 ) : InkTutor {
-    init { require(limit >= 0) }
+    init { require(limit == null || limit >= 0) }
     private var limit = limit
 
     /** A mode change never resets usage. Each subsequent image rechecks the current cap. */
-    @Synchronized fun setLimit(value: Int) {
-        require(value >= 0)
+    @Synchronized fun setLimit(value: Int?) {
+        require(value == null || value >= 0)
         limit = value
     }
 
@@ -45,6 +45,11 @@ internal class InkTutorSession(
     private val stems = linkedMapOf<InkQuestion,String>()
     private val reports = linkedMapOf<Key,InkReport>()
     override val budget get() = synchronized(this) { InkBudget(used,limit,busy) }
+    /** An explicit clear followed by Check is a fresh check, even on unchanged ink.
+     * Keep unrelated hints and solutions, and never reset the image budget. */
+    @Synchronized fun forgetCheck(question: InkQuestion) {
+        reports.keys.removeAll { it.question == question && it.action == InkAction.CHECK }
+    }
     @Synchronized fun hasRecognizedStem(question: InkQuestion) = question in stems
 
     /** Call synchronously on edit, erasure, focus change or navigation. Never waits for network IO. */
@@ -104,11 +109,12 @@ internal class InkTutorSession(
     private fun InkSheet.legacyKey(action: InkAction, text: String, boxes: List<InkStepBox>) =
         Key(version.question, action, text, false, area, aspect, 0L, boxes.map { it.step to it.strokeIds }, selectedInk(boxes))
 
-    private fun InkSheet.regionKey(action: InkAction, contextStem: String, forceSolve: Boolean = false) =
-        Key(version.question, action, if (forceSolve) "$contextStem#force" else contextStem, true, area, aspect, contentDigest, emptyList(), strokes)
+    private fun InkSheet.regionKey(action: InkAction, contextStem: String) =
+        Key(version.question, action, contextStem, true, area, aspect, contentDigest, emptyList(), strokes)
 
     private fun remaining(required: Int) {
-        if (limit - used < required) throw CoachFailure(InkError.BUDGET)
+        val cap = limit ?: return
+        if (cap - used < required) throw CoachFailure(InkError.BUDGET)
     }
 
     override suspend fun prepare(request: InkRequest) = run(
@@ -130,7 +136,7 @@ internal class InkTutorSession(
             is InkStem.Picture -> synchronized(this) { stems[s.version.question] }
         }
         val needsStemRead = request.stem is InkStem.Picture && contextText == null
-        if (!needsStemRead && !request.forceSolve) {
+        if (request.action != InkAction.NEXT_STEP && !needsStemRead && !(request.forceSolve && request.action == InkAction.SOLVE)) {
             val hit = synchronized(this) { reports[s.regionKey(request.action, contextText.orEmpty())] }
             if (hit != null) {
                 val rebound = hit.overlays.map { o ->
@@ -196,14 +202,16 @@ internal class InkTutorSession(
     private suspend fun <T> send(s: InkSheet, system: String, input: String, jpeg: String, parse: (String) -> T): T {
         currentCoroutineContext().ensureActive()
         val context = currentCoroutineContext()
-        var dispatched = false
+        var attempts = 0
         val raw = transport.send(system,input,jpeg) {
             context.ensureActive()
             synchronized(this) {
                 active(s)
-                if (dispatched) stale()
+                // One compatibility fallback after an explicit thinking-parameter
+                // rejection. Every physical image POST rechecks revision and budget.
+                if (attempts >= 2 || attempts > 0 && !transport.supportsParameterRetry) stale()
                 remaining(1)
-                dispatched = true
+                attempts++
                 used++
             }
         }
@@ -249,11 +257,11 @@ internal class InkTutorSession(
             }
         }
         val action = preview.request.action
-        val forceSolve = preview.request.forceSolve
+        val forceSolve = preview.request.forceSolve && action == InkAction.SOLVE
         val system = CoachProtocol.regionSystem(action, forceSolve)
-        val input = CoachProtocol.regionInput(action, contextText, forceSolve)
+        val input = CoachProtocol.regionInput(action, contextText, forceSolve, preview.request.scan)
         val report = when (val reading = send(s, system, input, preview.answerJpeg) {
-            CoachProtocol.regionReport(it, s, action, contextText)
+            CoachProtocol.regionReport(it, s, action, contextText, preview.request.scan?.history.orEmpty())
         }) {
             is CoachReading.Unclear -> return reading.review
             is CoachReading.Clear -> reading.value
@@ -263,7 +271,7 @@ internal class InkTutorSession(
         }
         synchronized(this) {
             active(s)
-            reports[s.regionKey(action, contextText.orEmpty())] = report
+            if (!report.incomplete && action != InkAction.NEXT_STEP && report.reusable()) reports[s.regionKey(action, contextText.orEmpty())] = report
             if (reports.size > 16) reports.remove(reports.keys.first())
         }
         return InkResult.Ready(report, false)
@@ -302,11 +310,14 @@ internal class InkTutorSession(
             throw CoachFailure(InkError.NO_SPECIFIC_HINT)
         synchronized(this) {
             active(s)
-            reports[s.legacyKey(action,text,preview.steps)] = report
+            if (report.reusable()) reports[s.legacyKey(action,text,preview.steps)] = report
             if (reports.size > 16) reports.remove(reports.keys.first())
         }
         return InkResult.Ready(report,false)
     }
+
+    // A doubtful response must not trap a manual retry in the cache.
+    private fun InkReport.reusable() = action != InkAction.CHECK || practiceStatus(version) != null
 
     private suspend fun localText(read: suspend () -> String): String = try {
         read().trim()

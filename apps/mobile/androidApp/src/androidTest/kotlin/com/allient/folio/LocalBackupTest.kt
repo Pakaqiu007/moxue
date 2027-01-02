@@ -7,12 +7,14 @@ import android.content.SharedPreferences
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.allient.folio.home.LibrarySettings
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -257,6 +259,263 @@ class LocalBackupTest {
         for (i in 0 until docs.length()) {
             assertEquals("", docs.getJSONObject(i).getString("path"))
             assertEquals("", docs.getJSONObject(i).getJSONObject("cover").getString("path"))
+        }
+    }
+
+    @Test
+    fun deckChangesTriggerBackupAndRestoreAsSeparateLinkedCopies() {
+        configure()
+        val note = Notebook(title = "原卷", pages = listOf(NotebookPage()))
+        saveLibrary(listOf(note))
+        val photo = "data:image/jpeg;base64,AA=="
+        val original = LearningStore(context).use { store ->
+            val card = jo("question" to "解方程", "answer" to "旧解", "subject" to "数学", "tags" to "移项",
+                "images" to org.json.JSONArray().put(jo("src" to photo, "back" to false)),
+                "origin" to jo("noteId" to note.id, "pageId" to note.pages.single().id))
+            store.handle(jo("type" to "collect", "card" to card))
+            store.handle(jo("type" to "collect", "card" to card.put("answer", "新解")))
+            val id = store.memories().single().cardId
+            val paper = jo("mode" to "local", "items" to org.json.JSONArray().put(jo("cardId" to id)))
+            val saved = store.handle(jo("type" to "deckSavePaper", "paper" to paper)).getJSONObject("paper")
+            store.handle(jo("type" to "deckLog", "id" to id, "kind" to "self", "grade" to "Good",
+                "paperId" to saved.getString("id"), "index" to 0))
+            store.writableDatabase.execSQL("INSERT INTO docs(id,name,pages) VALUES('course','course-not-in-deck',1)")
+            id
+        }
+        assertTrue(runner().run(force = false) is LocalBackupRunner.Outcome.Saved)
+        assertTrue(runner().run(force = false) is LocalBackupRunner.Outcome.Unchanged)
+        LearningStore(context).use { store ->
+            val edited = store.handle(jo("type" to "deckEdit", "id" to original, "section" to "方程"))
+            assertTrue(edited.getBoolean("ok"))
+        }
+        assertTrue(runner().run(force = false) is LocalBackupRunner.Outcome.Saved)
+        val archive = File(folder, requireNotNull(LocalBackupStore(context).read().lastFile))
+        val files = NotebookFiles(context)
+        files.verifyLibraryBackup(archive, listOf(note))
+        val imported = files.importLibraryBackup(Uri.fromFile(archive)).notebooks.single()
+        assertNotEquals(note.id, imported.id)
+        LearningStore(context).use { store ->
+            val memories = store.memories()
+            assertEquals(2, memories.size)
+            val copy = memories.single { it.cardId != original }
+            assertEquals("方程", copy.section)
+            assertEquals(1, copy.progress?.reps)
+            assertEquals(2, copy.evidence.archives)
+            assertEquals(1, copy.evidence.selfCount)
+            val details = store.handle(jo("type" to "deckDetail", "id" to copy.cardId))
+            val card = details.getJSONObject("card")
+            assertEquals("新解", card.getString("answer"))
+            assertEquals(imported.id, card.getJSONObject("origin").getString("noteId"))
+            assertEquals(imported.pages.single().id, card.getJSONObject("origin").getString("pageId"))
+            val first = details.getJSONArray("events").items().last()
+            val old = store.handle(jo("type" to "deckDetail", "id" to copy.cardId, "eventId" to first.getString("id")))
+                .getJSONObject("snapshot")
+            assertEquals("旧解", old.getString("answer"))
+            assertEquals(photo, old.getJSONArray("images").getJSONObject(0).getString("src"))
+            val papers = store.handle(jo("type" to "deckIndex")).getJSONArray("papers").items()
+            assertEquals(2, papers.size)
+            val paper = store.handle(jo("type" to "deckGetPaper", "id" to papers.first().getString("id"))).getJSONObject("paper")
+            assertEquals(1, paper.getInt("done"))
+            assertEquals(copy.cardId, paper.getJSONArray("items").getJSONObject(0).getString("cardId"))
+            assertEquals(1, store.sources().getJSONArray("docs").length())
+        }
+    }
+
+    @Test
+    fun repeatRestoreKeepsIndependentProgressAndOnlyRecoversDeletedCopies() {
+        val files = NotebookFiles(context)
+        val original = LearningStore(context).use { store ->
+            val card = jo("question" to "解一元方程", "answer" to "先移项")
+            repeat(2) { store.handle(jo("type" to "collect", "card" to card)) }
+            val id = store.memories().single().cardId
+            val draft = jo("mode" to "local", "items" to JSONArray().put(jo("cardId" to id)))
+            val saved = store.handle(jo("type" to "deckSavePaper", "paper" to draft)).getJSONObject("paper")
+            id to saved.getString("id")
+        }
+        val archive = files.exportLibraryBackup(emptyList(), LibrarySettings())
+        val uri = Uri.fromFile(archive)
+        files.importLibraryBackup(uri)
+        val copy = LearningStore(context).use { store ->
+            val id = store.memories().single { it.cardId != original.first }.cardId
+            val paper = store.handle(jo("type" to "deckIndex")).getJSONArray("papers").items()
+                .single { it.getString("id") != original.second }.getString("id")
+            assertTrue(store.handle(jo("type" to "deckEdit", "id" to id, "section" to "本机补记")).getBoolean("ok"))
+            assertTrue(store.handle(jo("type" to "deckLog", "id" to id, "kind" to "self",
+                "grade" to "Good", "paperId" to paper, "index" to 0)).getBoolean("ok"))
+            id to paper
+        }
+        fun LearningStore.item() = handle(jo("type" to "deckGetPaper", "id" to copy.second))
+            .getJSONObject("paper").getJSONArray("items").getJSONObject(0)
+        files.importLibraryBackup(uri)
+        LearningStore(context).use { store ->
+            val all = store.memories()
+            assertEquals(2, all.size)
+            assertNull(all.single { it.cardId == original.first }.progress)
+            val imported = all.single { it.cardId == copy.first }
+            assertEquals("本机补记", imported.section)
+            assertEquals(2, imported.evidence.archives)
+            assertEquals(1, imported.evidence.selfCount)
+            assertEquals(1, imported.progress?.reps)
+            assertEquals(2, store.handle(jo("type" to "deckIndex")).getJSONArray("papers").length())
+            assertEquals(copy.first, store.item().getString("cardId"))
+            assertEquals("Good", store.item().getString("grade"))
+            store.handle(jo("type" to "dropCard", "id" to copy.first))
+            assertTrue(store.item().getBoolean("missing"))
+        }
+        files.importLibraryBackup(uri)
+        LearningStore(context).use { store ->
+            val recovered = store.memories().single { it.cardId != original.first }
+            assertNotEquals(copy.first, recovered.cardId)
+            assertEquals(2, recovered.evidence.archives)
+            assertEquals(2, store.handle(jo("type" to "deckIndex")).getJSONArray("papers").length())
+            assertEquals(recovered.cardId, store.item().getString("cardId"))
+            assertEquals("Good", store.item().getString("grade"))
+        }
+    }
+
+    @Test
+    fun legacyLibraryWithoutDeckLeavesV2IntactAndNextBackupPreservesHistoryAndFts() {
+        val files = NotebookFiles(context)
+        val note = Notebook(title = "旧笔记")
+        val legacy = files.exportLibraryBackup(listOf(note), LibrarySettings())
+        java.util.zip.ZipFile(legacy).use { zip ->
+            assertNull(zip.getEntry(DeckBackup.PATH))
+            val manifest = zip.getInputStream(zip.getEntry("manifest.json")).bufferedReader().use { it.readText() }
+            assertFalse(JSONObject(manifest).has(DeckBackup.HASH))
+        }
+        val progress = SpacedRepetition.Review(100, 3, 2000, 3, 1)
+        context.openOrCreateDatabase("learning.db", 0, null).use { db ->
+            db.execSQL("CREATE TABLE cards(id TEXT PRIMARY KEY,title TEXT,tags TEXT,payload TEXT,schedule TEXT)")
+            db.execSQL("CREATE TABLE docs(id TEXT PRIMARY KEY,name TEXT,pages INTEGER,kind TEXT,ref_id TEXT,updated_at INTEGER)")
+            db.execSQL("CREATE VIRTUAL TABLE passages USING fts4(doc,location,body,terms,notindexed=doc,notindexed=location,notindexed=body)")
+            db.execSQL("CREATE TABLE passage_meta(doc TEXT,location TEXT,page_id TEXT,page_index INTEGER,outline TEXT,PRIMARY KEY(doc,location))")
+            db.execSQL("CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,doc_ids TEXT)")
+            db.execSQL("INSERT INTO docs VALUES('d','旧资料',1,'note','book',0)")
+            db.execSQL("INSERT INTO passages VALUES('d','正文','求原函数','积分')")
+            db.execSQL("INSERT INTO passage_meta VALUES('d','正文','p',0,'章节')")
+            db.execSQL("INSERT INTO cards VALUES('prior','旧题','积分',?,?)", arrayOf(
+                jo("question" to "旧题", "stage" to "阶段一", "tags" to "积分").toString(),
+                SpacedRepetition.encode(progress)))
+            db.version = 2
+        }
+        assertEquals("旧笔记", files.importLibraryBackup(Uri.fromFile(legacy)).notebooks.single().title)
+        context.openOrCreateDatabase("learning.db", 0, null).use { db -> assertEquals(2, db.version) }
+        val upgraded = files.exportLibraryBackup(emptyList(), LibrarySettings())
+        files.verifyLibraryBackup(upgraded, emptyList())
+        files.importLibraryBackup(Uri.fromFile(upgraded))
+        LearningStore(context).use { store ->
+            assertEquals(3, store.readableDatabase.version)
+            assertEquals("p", store.search(listOf("d"), "积分", false).getJSONObject(0).getString("pageId"))
+            val memories = store.memories()
+            assertEquals(2, memories.size)
+            assertTrue(memories.any { it.cardId == "prior" })
+            for (memory in memories) {
+                assertEquals(progress, memory.progress)
+                val detail = store.handle(jo("type" to "deckDetail", "id" to memory.cardId))
+                assertEquals("阶段一", detail.getJSONObject("card").getString("stage"))
+                assertEquals("legacy", detail.getJSONArray("events").items().single().getString("kind"))
+            }
+        }
+    }
+
+    @Test
+    fun mismatchedDeckEntriesAndCorruptChecksumsFailVerificationAndRestore() {
+        val files = NotebookFiles(context)
+        val original = LearningStore(context).use { store ->
+            store.handle(jo("type" to "collect", "card" to jo("question" to "校验用题")))
+            store.memories().single()
+        }
+        val archive = files.exportLibraryBackup(emptyList(), LibrarySettings())
+        val entries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(archive.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entries[entry.name] = zip.readBytes()
+            }
+        }
+        val packed = entries.getValue(DeckBackup.PATH)
+        val base = entries.getValue("manifest.json")
+        fun manifest(change: JSONObject.() -> Unit) = JSONObject(String(base, Charsets.UTF_8)).apply(change).toString().toByteArray()
+        val cases = listOf(
+            entries - DeckBackup.PATH,
+            entries + ("manifest.json" to manifest { remove(DeckBackup.HASH) }),
+            entries + ("manifest.json" to manifest { put(DeckBackup.HASH, "0".repeat(64)) }),
+            entries + (DeckBackup.PATH to packed.copyOf(packed.size / 2)),
+            entries + ("deck.bin.zst.extra" to packed),
+            entries + ("DECK.bin.zst" to packed),
+        )
+        for ((i, values) in cases.withIndex()) {
+            val file = File(sandbox, "bad-deck-$i.folio")
+            ZipOutputStream(file.outputStream()).use { zip ->
+                for ((name, data) in values) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(data)
+                    zip.closeEntry()
+                }
+            }
+            try { files.verifyLibraryBackup(file, emptyList()); fail("Verified invalid deck $i") }
+            catch (expected: IOException) { assertEquals(R.string.error_backup_verify, expected.findUserMessage()?.messageRes) }
+            try { files.importLibraryBackup(Uri.fromFile(file)); fail("Imported invalid deck $i") }
+            catch (_: Exception) { }
+            LearningStore(context).use { assertEquals(original, it.memories().single()) }
+        }
+        // A rolled-back attempt must not suppress a valid retry.
+        files.importLibraryBackup(Uri.fromFile(archive))
+        LearningStore(context).use { assertEquals(2, it.memories().size) }
+    }
+
+    @Test
+    fun deckHistoryMustPointAtItsOwnPaperItemEvenWithAValidChecksum() {
+        val card = jo("type" to "card", "id" to "a", "card" to jo("question" to "题一"), "edits" to jo())
+        val paper = jo("type" to "paper", "id" to "p", "mode" to "local", "createdAt" to 0L,
+            "items" to JSONArray().put(jo("cardId" to "a")).put(jo("cardId" to "", "missing" to true)))
+        val collected = jo("type" to "event", "id" to "a", "kind" to "collect", "at" to 0L,
+            "grade" to "", "result" to "", "paperId" to "", "index" to -1)
+        val reviewed = jo("type" to "event", "id" to "a", "kind" to "self", "at" to 1L,
+            "grade" to "Good", "result" to "", "paperId" to "p", "index" to 0)
+        fun verify(vararg rows: JSONObject) {
+            val buffer = java.io.ByteArrayOutputStream()
+            java.io.DataOutputStream(buffer).use { output ->
+                output.writeInt(1)
+                for (row in rows) {
+                    val bytes = row.toString().toByteArray()
+                    output.writeInt(bytes.size)
+                    output.write(bytes)
+                }
+                output.writeInt(0)
+            }
+            val bytes = buffer.toByteArray()
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            DeckBackup.verify(bytes.inputStream(), digest)
+        }
+        verify(card, paper, collected, reviewed)
+        assertTrue(runCatching { verify(card, card, paper, collected) }.isFailure)
+        assertTrue(runCatching { verify(card, paper, reviewed) }.isFailure)
+        assertTrue(runCatching { verify(card, paper, collected, reviewed.put("index", 1)) }.isFailure)
+        assertTrue(runCatching { verify(card, paper, collected, reviewed.put("index", 2)) }.isFailure)
+    }
+
+    @Test
+    fun damagedDeckOrReaderFailureRollsBackEveryImportedCard() {
+        LearningStore(context).use { store ->
+            store.handle(jo("type" to "collect", "card" to jo("question" to "独立测试题")))
+        }
+        DeckBackup.capture(context) {}.use { snapshot ->
+            val file = requireNotNull(snapshot.file)
+            for (damaged in listOf(true, false)) {
+                var readerCalled = false
+                val result = runCatching {
+                    com.github.luben.zstd.ZstdInputStream(file.inputStream()).use { input ->
+                        DeckBackup.restore(context, input, if (damaged) "bad" else snapshot.digest, emptyMap()) {
+                            readerCalled = true
+                            throw IOException("reader failure")
+                        }
+                    }
+                }
+                assertTrue(result.isFailure)
+                assertEquals(!damaged, readerCalled)
+                LearningStore(context).use { store -> assertEquals(1, store.memories().size) }
+            }
         }
     }
 

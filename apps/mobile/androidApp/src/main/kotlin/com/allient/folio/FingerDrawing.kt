@@ -6,23 +6,17 @@ import android.view.MotionEvent
 /** "Write with finger", shared by notebooks and the PDF reader and stored in the `editor` preferences. */
 internal object FingerDrawing {
     const val KEY = "fingerDrawing"
-    private const val PEN_SEEN = "penSeen"
     /** Finger strokes that ended this long before the pen touched are taken back as palm marks, if small. */
     const val PALM_UNDO_MS = 500L
     /** "Small" for those palm marks: both sides under this many dp. */
     const val PALM_MARK_DP = 48f
 
-    fun read(preferences: SharedPreferences): Boolean = preferences.getBoolean(KEY, true)
+    // A missing preference means navigation. V9 may have written true automatically,
+    // so never infer consent to turn it off from a stylus event.
+    fun read(preferences: SharedPreferences): Boolean = preferences.getBoolean(KEY, false)
 
-    /**
-     * The first pen touch on this device turns finger writing off, so a hand resting on the screen
-     * can't draw. After that the switch is the person's own. Returns true when it was switched off.
-     */
-    fun penUsed(preferences: SharedPreferences): Boolean {
-        if (preferences.getBoolean(PEN_SEEN, false)) return false
-        val wasOn = read(preferences)
-        preferences.edit().putBoolean(PEN_SEEN, true).putBoolean(KEY, false).apply()
-        return wasOn
+    fun choose(preferences: SharedPreferences, enabled: Boolean) {
+        preferences.edit().putBoolean(KEY, enabled).apply()
     }
 
     fun isPen(event: MotionEvent, index: Int): Boolean =

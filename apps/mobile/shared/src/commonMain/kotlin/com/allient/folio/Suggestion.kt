@@ -118,7 +118,7 @@ private fun NotebookPage.taken(aspect: Float, widthOf: (String, InkText) -> Floa
         images.filter { it.layerId != TEMPLATE_LAYER }.map { Taken(it.x, it.y, it.x + it.width, it.y + it.height) } +
         blocks.map { Taken(it.x, it.y, it.x + it.width, it.y + it.height) } +
         texts.map { text ->
-            if (text.kind != "plain") return@map Taken(text.x, text.y, text.x + text.boxWidth, text.y + (.055f * (text.size / 22f)).coerceIn(.035f, .16f))
+            if (text.kind != "plain") return@map Taken(text.x, text.y, text.x + text.boxWidth, text.y + text.cardHeightFraction)
             val lines = text.text.split('\n'); val high = text.size / 600f / aspect; val width = lines.maxOf { widthOf(it, text) }
             val left = text.x - when (text.alignment) { "Center" -> width / 2; "End" -> width; else -> 0f }
             Taken(left, text.y - high, left + width, text.y - high + lines.size * high * LINE * text.lineSpacing.coerceIn(.6f, 2.5f))

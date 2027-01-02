@@ -12,6 +12,8 @@ internal data class InkVersion(val question: InkQuestion, val revision: Long)
 internal data class InkRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
     val width get() = right - left
     val height get() = bottom - top
+    val centerX get() = (left + right) * .5f
+    val centerY get() = (top + bottom) * .5f
     init {
         require(width.isFinite() && height.isFinite() && width > 0 && height > 0)
     }
@@ -37,6 +39,8 @@ internal data class NormalizedBox(val x1: Float, val y1: Float, val x2: Float, v
 internal data class InkStepBox(
     val version: InkVersion, val step: Int, val bounds: InkRect,
     val strokeIds: List<String>, val lastOrder: Int,
+    /** Only a search region for placing text. Never mark, point at, or hit-test its bounds. */
+    val regionOnly: Boolean = false,
 )
 
 internal enum class InkAction {
@@ -209,6 +213,19 @@ internal data class CanvasHintOverlay(
         else -> hints.size
     }
 
+    /** Only the label for the visible level is exposed, never a future prompt. */
+    fun hintStageAt(level: Int): String {
+        require(type == InkTip.HINT)
+        val index = level.coerceIn(1, hintCount)
+        return when {
+            '□' in hintAt(index) -> "试填一步"
+            index == 1 -> "观察"
+            index == 2 -> "选方法"
+            index == 3 -> "试一步"
+            else -> "自查"
+        }
+    }
+
     fun hintAt(level: Int): String {
         require(type == InkTip.HINT)
         if (hints.isNotEmpty()) return hints[level.coerceIn(1,hints.size) - 1]
@@ -217,24 +234,55 @@ internal data class CanvasHintOverlay(
 }
 
 internal data class InkArchive(val summary: String, val problemType: String, val mistakeTags: List<String>)
+internal enum class InkCheckState { NEEDS_REVIEW, UNANSWERED, INSUFFICIENT, VERIFIED, ERRORS }
+
+/** Displayable, bounded facts only. Never keep the provider's scratchpad or raw response. */
+internal data class InkCheck(val state: InkCheckState, val evidence: String = "")
+
 internal data class InkReport(
     val version: InkVersion, val action: InkAction, val stem: String,
     val overlays: List<CanvasHintOverlay>, val archive: InkArchive?,
     val solution: InkSolution? = null,
     val diagram: InkDiagram? = null,
+    val check: InkCheck? = null,
+    val incomplete: Boolean = false,
 ) {
+    val checkState: InkCheckState?
+        get() = if (action != InkAction.CHECK) null else check?.state ?: InkCheckState.INSUFFICIENT
+
+    fun canShowPass(current: InkVersion): Boolean =
+        !incomplete && version == current && checkState == InkCheckState.VERIFIED &&
+            !check?.evidence.isNullOrBlank() && overlays.isEmpty() && stem.isNotBlank() &&
+            archive != null && archive.summary.isNotBlank() && archive.problemType.isNotBlank() &&
+            archive.mistakeTags.isEmpty() && !CoachChecks.doubtful(archive.summary)
+
+    fun practiceStatus(current: InkVersion): String? = when {
+        canShowPass(current) -> "passed"
+        canArchive(current) -> "needs_review"
+        else -> null
+    }
+
+
     val independentErrors get() = overlays.filter { it.type == InkTip.ERROR && it.dependsOnStep == null }
         .sortedBy { it.box.step }
     val firstError get() = independentErrors.firstOrNull()
 
     /** Also checked at the persistence boundary, independent of whether the UI shows its button. */
     fun canArchive(current: InkVersion): Boolean {
-        if (version != current || action != InkAction.CHECK || archive?.mistakeTags.isNullOrEmpty()) return false
+        if (incomplete || version != current || checkState != InkCheckState.ERRORS || archive?.mistakeTags.isNullOrEmpty() ||
+            stem.isBlank() || archive.summary.isBlank() || archive.problemType.isBlank() ||
+            archive.mistakeTags.any { !CoachChecks.meaningful(it) } || CoachChecks.doubtful(archive.summary) ||
+            CoachChecks.claimsSuccess(archive.summary)) return false
+        return overlays.none { it.box.regionOnly } && hasValidErrorGraph(current)
+    }
+
+    fun hasValidErrorGraph(current: InkVersion): Boolean {
         val roots = independentErrors.map { it.box.step }.toSet()
         return roots.isNotEmpty() && overlays.distinctBy { it.box.step }.size == overlays.size && overlays.all {
             val cause = it.dependsOnStep
             it.box.version == current && it.type == InkTip.ERROR && it.box.step > 0 &&
-                (cause == null || cause < it.box.step && cause in roots)
+                (if (cause == null) it.shortTip.isNotBlank() && it.detail.isNotBlank() && it.knowledgeTag.isNotBlank()
+                 else cause < it.box.step && cause in roots)
         }
     }
 }
@@ -255,16 +303,19 @@ internal sealed interface InkStem {
     class Picture(val jpeg: suspend () -> String?) : InkStem
 }
 
+internal const val MAX_GUIDANCE = 5
+
 internal data class InkRequest(
     val version: InkVersion,
     val action: InkAction,
     val stem: InkStem,
     val forceSolve: Boolean = false,
+    val scan: CoachScan? = null,
 )
-internal data class InkBudget(val used: Int, val limit: Int, val busy: Boolean)
+internal data class InkBudget(val used: Int, val limit: Int?, val busy: Boolean)
 internal enum class InkError { STALE, BUSY, EMPTY, TOO_MANY_STEPS, BUDGET, MISSING_STEM, IMAGE,
     UNCONFIGURED, TIMEOUT, TRANSPORT, INVALID_RESPONSE, OFFLINE_UNAVAILABLE,
-    INPUT_LIMIT, PROVIDER_CONFIG, PROVIDER_BUSY, NO_REPLY, INCOMPLETE, REFUSED, BAD_ENVELOPE,
+    INPUT_LIMIT, PROVIDER_CONFIG, PROVIDER_BUSY, RATE_LIMIT, NO_REPLY, INCOMPLETE, REFUSED, BAD_ENVELOPE,
     BAD_JSON, BAD_STEM, STEP_MISMATCH, BLOCKED_HINT, NO_SPECIFIC_HINT }
 
 /** Prepare locally, show exact 1:1 preview image, then explicitly confirm this exact preview. */
@@ -307,7 +358,9 @@ internal interface InkTutor {
 internal fun interface CoachTransport {
     suspend fun complete(system: String, input: String, jpeg: String?): String
 
-    /** Production calls this gate once, immediately before opening the image request. */
+    val supportsParameterRetry: Boolean get() = false
+
+    /** Production calls this gate immediately before each image POST. */
     suspend fun send(system: String, input: String, jpeg: String, dispatch: () -> Unit): String {
         dispatch()
         return complete(system,input,jpeg)

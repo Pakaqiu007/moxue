@@ -23,6 +23,33 @@ import androidx.compose.ui.graphics.luminance
  * for a surface or text in a screen. See `docs/architecture/theming.md`.
  */
 object FolioColors {
+    /** Overlay contrast follows the actual paper even if the app chrome uses the opposite theme. */
+    class PaperNotes internal constructor(night: Boolean) {
+        private fun ink(light: Long, dark: Long) = Color(if (onDark) dark else light)
+        private val onDark = night
+        val hint = ink(0xFF245B50,0xFF7AD8A8)
+        val next = ink(0xFF376CB1,0xFF7AB8FF)
+        val firstError = ink(0xFFB3261E,0xFFFF7B7B)
+        val error = ink(0xFFC94A3E,0xFFFF9688)
+        val consequence = ink(0xFFA46313,0xFFE5B567)
+        val review = ink(0xFF9B5716,0xFFF0B866)
+        val neutral = ink(0xFF5A6577,0xFFAAB4C2)
+        val verified = ink(0xFF16743B,0xFF6CD996)
+        val body = ink(0xFF1E2B28,0xFFE6EAF0)
+        val muted = ink(0xFF66716D,0xFFB0B8C4)
+        val consequenceText = ink(0xFF8C5A18,0xFFE5B567)
+        val neutralText = ink(0xFF475569,0xFFE6EAF0)
+        val activeRow = ink(0xFFE3EFEA,0xFF23332C)
+        val inactiveRow = ink(0xFFF3F4F2,0xFF262A32)
+        val errorCard = ink(0xFFFFFBF9,0xFF2B2022)
+        val warningCard = ink(0xFFFFF4D6,0xFF2A241A)
+        val neutralCard = ink(0xFFF6F8FA,0xFF22262E)
+        val card = ink(0xFFFFFFFF,0xFF1F242B)
+    }
+    private val onLightPaper = PaperNotes(false)
+    private val onDarkPaper = PaperNotes(true)
+    fun paperNotes(darkPaper: Boolean) = if (darkPaper) onDarkPaper else onLightPaper
+
     /** True while the dark theme is showing. */
     var dark by mutableStateOf(false)
 

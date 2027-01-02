@@ -151,6 +151,13 @@ internal fun TeacherSettings(vault:InkVault,initial:JSONObject,close:()->Unit,sa
                     }
                     Row{Checkbox(cfg.optBoolean("vision"),{update("vision",it)});Text("模型支持图片",Modifier.padding(top=12.dp))}
                     Row{Checkbox(cfg.optBoolean("tools"),{update("tools",it)});Text("启用组件工具调用",Modifier.padding(top=12.dp))}
+                    if(source=="OpenAI"){
+                        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Checkbox(cfg.optBoolean("imageGeneration"),{update("imageGeneration",it)})
+                            Text("允许 AI 插画 · 每张单独确认")
+                        }
+                        Text("使用 $lessonImageModel，可能单独计费。函数图和几何示意图无需开启。",fontSize=11.sp,color=FolioColors.Muted)
+                    }
                     if(!plan && status.isNotEmpty())Text(status,fontSize=13.sp)
                     Row{
                         TextButton(close){Text("取消")}

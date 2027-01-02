@@ -33,13 +33,19 @@ private fun checkCourse(valid: Boolean, hint: String) {
 
 /** Local only. Only selected candidates cross to the classroom for review. */
 internal class LearningStore(private val ctx: Context, name: String = "learning.db") :
-    SQLiteOpenHelper(ctx, name, null, 2), CoachMemory {
+    SQLiteOpenHelper(ctx, name, null, 3), CoachMemory {
+    private val trackBackup = name == "learning.db"
+
+    private fun changed() {
+        if (trackBackup) LocalBackupStore(ctx).markChanged()
+    }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE docs(id TEXT PRIMARY KEY,name TEXT,pages INTEGER,kind TEXT DEFAULT 'file',ref_id TEXT DEFAULT '',updated_at INTEGER DEFAULT 0)")
         db.execSQL("CREATE VIRTUAL TABLE passages USING fts4(doc,location,body,terms,notindexed=doc,notindexed=location,notindexed=body)")
         db.execSQL("CREATE TABLE passage_meta(doc TEXT,location TEXT,page_id TEXT,page_index INTEGER,outline TEXT DEFAULT '',PRIMARY KEY(doc,location))")
         db.execSQL("CREATE TABLE spaces(id TEXT PRIMARY KEY,name TEXT,doc_ids TEXT)")
         db.execSQL("CREATE TABLE cards(id TEXT PRIMARY KEY,title TEXT,tags TEXT,payload TEXT,schedule TEXT)")
+        DeckStore(db).create()
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
@@ -50,6 +56,7 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
             db.execSQL("CREATE TABLE IF NOT EXISTS passage_meta(doc TEXT,location TEXT,page_id TEXT,page_index INTEGER,outline TEXT DEFAULT '',PRIMARY KEY(doc,location))")
             db.execSQL("CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT,doc_ids TEXT)")
         }
+        if (old < 3) DeckStore(db).create()
     }
 
     fun importUri(uri: Uri, progress: (String) -> Unit = {}): String {
@@ -360,49 +367,80 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
         return results
     }
 
-    // Read on learningIO. Cards remain the single source of truth, including after deletion.
-    override fun memories(limit:Int,offset:Int):List<ReviewMemory> = buildList {
-        require(limit in 1..100 && offset>=0)
-        readableDatabase.rawQuery("SELECT id,payload,schedule FROM cards ORDER BY rowid DESC LIMIT ? OFFSET ?",
-            arrayOf(limit.toString(),offset.toString())).use { rows ->
-            while(rows.moveToNext()) {
-                val c=JSONObject(rows.getString(1))
-                val tags=c.optString("tags").take(150).split('·',',','，','、').map { it.trim() }
-                    .filter { it.isNotEmpty() }.distinct().take(8)
-                add(ReviewMemory(rows.getString(0),c.optString("problemType").take(80),
-                    c.optString("mistake").take(600),tags,SpacedRepetition.decode(rows.getString(2)),
-                    c.optJSONArray("mistakeTags")?.let { a ->
-                        List(minOf(a.length(),8)) { a.optString(it).take(32) }.filter { it.isNotBlank() }.distinct()
-                    }.orEmpty()))
-            }
-        }
-    }
+    override fun memories(limit: Int, offset: Int) = DeckStore(readableDatabase).memories(limit, offset)
+
+    fun bindPractice(practiceId: String, cardId: String, paperId: String = "", index: Int = -1) =
+        DeckStore(writableDatabase).bindPractice(practiceId, cardId, paperId, index)
+
+    fun recordPractice(outcome: PracticeOutcome): Boolean =
+        DeckStore(writableDatabase).recordPractice(outcome).also { if (it) changed() }
 
     /** Native-only. A repeated check updates the explanation but keeps the existing schedule. */
-    override fun archive(report: InkReport, current: InkVersion): String {
+    override fun archive(report: InkReport, current: InkVersion): String =
+        archiveWithRegion(report, current, null, null)
+
+    // A check includes the learner's work. Keep its exact crop on the reverse side only.
+    // It must never become a front image for a new model request or a stale page capture.
+    internal fun archiveWithRegion(
+        report: InkReport, current: InkVersion, jpeg: String?, region: InkRect?, aid:String="",
+    ): String {
         require(report.canArchive(current))
         val archive = requireNotNull(report.archive)
         val q = current.question
         val key = JSONArray(listOf(q.noteId,q.pageId,q.questionId)).toString()
         val id = "coach-" + UUID.nameUUIDFromBytes(key.toByteArray())
         val errors = report.independentErrors
-        val tags = errors.map { it.knowledgeTag }.distinct().joinToString(" · ").take(150)
+        val tags = coachMathPreview(errors.map { it.knowledgeTag }.distinct().joinToString(" · "),150)
         val answer = errors.joinToString("\n\n",prefix = archive.summary + "\n\n") {
             "第 ${it.box.step} 步 · ${it.shortTip}\n${it.detail}"
         }
         val card = jo("question" to report.stem, "answer" to answer, "problemType" to archive.problemType,
             "tags" to tags, "mistake" to archive.mistakeTags.joinToString(" · "),
             "mistakeTags" to JSONArray(archive.mistakeTags),
-            "origin" to jo("noteId" to q.noteId,"pageId" to q.pageId,"pageIndex" to -1))
-        val values = arrayOf(report.stem.take(80),"${archive.problemType} · $tags",card.toString(),id)
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.execSQL("INSERT OR IGNORE INTO cards(title,tags,payload,id,schedule) VALUES(?,?,?,?,'')",values)
-            db.execSQL("UPDATE cards SET title=?,tags=?,payload=? WHERE id=?",values)
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
-        return id
+            "suggestion" to archive.mistakeTags.joinToString(" · ").take(180),
+            "observation" to errors.joinToString(" · "){"第 ${it.box.step} 步 ${it.shortTip}"}.take(240),
+            "aid" to aid,
+            "origin" to jo("noteId" to q.noteId,"pageId" to q.pageId,"questionId" to q.questionId,"pageIndex" to -1))
+        if (region != null) {
+            val origin = card.getJSONObject("origin")
+            origin.put("area", JSONArray(listOf(region.left, region.top, region.right, region.bottom)))
+            origin.put("steps", JSONArray(errors.map {
+                val b = it.box.bounds
+                jo("step" to it.box.step, "area" to JSONArray(listOf(b.left, b.top, b.right, b.bottom)))
+            }))
+            archivePicture(jpeg)?.let { image ->
+                card.put("images", JSONArray().put(jo("src" to image, "back" to true)))
+            }
+        }
+        return DeckStore(writableDatabase).collect(card, id, archive.summary).also { changed() }
+    }
+
+    fun saveFocus(plan:FocusPlan, paper:JSONObject):JSONObject {
+        val db=writableDatabase
+        return db.deckTransaction {
+            val library=FocusLibrary(db)
+            require(focusSelection(library.targets(),plan.targets.map { it.key })==plan.targets)
+            val known=library.known().toMutableSet()
+            for(item in paper.getJSONArray("items").items()) if(!known.add(FocusRules.fingerprint(item.getString("question"))))
+                throw ExerciseRejected()
+            DeckPapers(db).save(paper,focused=true)
+        }.also { changed() }
+    }
+
+    private fun archivePicture(jpeg: String?): String? {
+        if (jpeg == null || !jpeg.startsWith("data:image/jpeg;base64,")) return null
+        if (jpeg.length < 1_320_000) return jpeg
+        // Leave space below SQLite's CursorWindow limit for math, labels and history.
+        val bytes = jpeg.substringAfter(',').bytes64()
+        var sample = 2
+        while (sample <= 16) {
+            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+            val data = bitmap.forChat(86)
+            if (data.length < 1_320_000) return data
+            sample *= 2
+        }
+        return null
     }
 
     fun handle(d: JSONObject): JSONObject {
@@ -461,26 +499,25 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
                 val rows = search(List(ids.length()) { ids.getString(it) }, d.getString("query"), d.optBoolean("overview"))
                 return jo("type" to "matches", "ticket" to d.getString("ticket"), "rows" to rows)
             }
-            "collect" -> {
-                val data = d.getJSONObject("card")
-                val payload = data.toString()
-                require(payload.toByteArray().size < 1_800_000)
-                val title = data.getString("question").trim().take(80)
-                require(title.isNotBlank())
-                val labels=listOf(data.optString("problemType").take(80),data.optString("tags").take(150))
-                    .filter { it.isNotBlank() }.joinToString(" · ")
-                db.execSQL("INSERT INTO cards VALUES(?,?,?,?,?)", arrayOf(UUID.randomUUID().toString(), title, labels, payload, ""))
+            "focusIndex", "focusCheck", "deckIndex", "deckDetail", "deckEdit", "deckLog", "deckSavePaper", "deckGetPaper" -> {
+                val reply = DeckStore(db).handle(d)
+                if (reply.optBoolean("ok") && d.optString("type") in listOf("deckEdit", "deckLog", "deckSavePaper","focusCheck"))
+                    changed()
+                return reply
             }
-            "dropCard" -> db.delete("cards", "id=?", arrayOf(id))
+            "collect" -> {
+                val savedId=DeckStore(db).collect(d.getJSONObject("card"))
+                d.put("savedCard",savedId)
+                changed()
+            }
+            "dropCard" -> if (db.delete("cards", "id=?", arrayOf(id)) > 0) changed()
             "readCard" -> db.rawQuery("SELECT payload FROM cards WHERE id=?", arrayOf(id)).use {
                 check(it.moveToFirst())
                 return jo("type" to "review", "id" to id, "card" to JSONObject(it.getString(0)))
             }
-            "grade" -> db.rawQuery("SELECT schedule FROM cards WHERE id=?", arrayOf(id)).use {
-                check(it.moveToFirst())
-                val next = SpacedRepetition.next(SpacedRepetition.decode(it.getString(0)),
-                    SpacedRepetition.Grade.valueOf(d.getString("grade")), studyToday())
-                db.execSQL("UPDATE cards SET schedule=? WHERE id=?", arrayOf(SpacedRepetition.encode(next), id))
+            "grade" -> {
+                DeckStore(db).grade(id, d.getString("grade"))
+                changed()
             }
             "deck" -> Unit
             else -> error("unsupported")
@@ -491,6 +528,6 @@ internal class LearningStore(private val ctx: Context, name: String = "learning.
             while (it.moveToNext()) list.put(jo("id" to it.getString(0), "title" to it.getString(1),
                 "tags" to it.getString(2), "days" to ((SpacedRepetition.decode(it.getString(3))?.due ?: today) - today)))
         }
-        return jo("type" to "deck", "cards" to list, "saved" to (d.optString("type") == "collect"))
+        return jo("type" to "deck", "cards" to list, "saved" to (d.optString("type") == "collect"),"savedCard" to d.optString("savedCard"))
     }
 }

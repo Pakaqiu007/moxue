@@ -52,10 +52,15 @@ internal class JetpackInkEngine {
      * Set from the size the page is drawn at ([useSize]); live input uses the last one.
      */
     private var heightUnits = DOCUMENT_HEIGHT
+    // Preserve the original tip aspect on a taller sheet, including wide slides that became portrait.
+    var paperScale = 1f
+    fun unitsFor(width: Float, height: Float): Float =
+        if (paperScale == 1f) heightUnits(width, height)
+        else heightUnits(width, kotlin.math.round(height / paperScale)) * paperScale
 
     /** Picks the ink units for a page drawn [width] × [height]; call before input and drawing. */
     fun useSize(width: Float, height: Float) {
-        val units = heightUnits(width, height)
+        val units = unitsFor(width, height)
         if (units != heightUnits) { heightUnits = units; natural.heightUnits = units }
     }
     private val livePoints = mutableListOf<InkPoint>()
@@ -433,4 +438,3 @@ internal class JetpackInkEngine {
             if (width > 0f && height > 0f && height < width) DOCUMENT_WIDTH * height / width else DOCUMENT_HEIGHT
     }
 }
-

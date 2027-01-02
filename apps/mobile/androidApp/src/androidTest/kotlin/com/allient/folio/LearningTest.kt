@@ -219,6 +219,17 @@ class LearningTest {
         val chat=remote.requestBody(jo("system" to "chat","messages" to JSONArray().put(jo("role" to "user","content" to "test"))))
         assertFalse(chat.has("thinking"))
         assertEquals("high",chat.getString("reasoning_effort"))
+        val original = jo("system" to "chat", "messages" to JSONArray().put(jo("role" to "user", "content" to "这是什么公式？")), "image" to jpeg)
+        val snapshot = original.toString()
+        val first = remote.requestBody(original)
+        val second = remote.requestBody(original, stripThinkingParams = true)
+        assertEquals(snapshot, original.toString())
+        assertFalse(second.has("reasoning_effort") || second.has("thinking"))
+        assertEquals(first.getJSONArray("messages").toString(), second.getJSONArray("messages").toString())
+        val retryParts = second.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
+        assertEquals(2, retryParts.length())
+        assertEquals("这是什么公式？", retryParts.getJSONObject(0).getString("text"))
+        assertEquals(jpeg, retryParts.getJSONObject(1).getJSONObject("image_url").getString("url"))
     }
 
     @Test fun questionPhotoAndMemorySurviveReloadAndRespectDeletion() {
@@ -428,7 +439,7 @@ class LearningTest {
                 db.version = 1
             }
             LearningStore(ctx,name).use { store ->
-                assertEquals(2, store.readableDatabase.version)
+                assertEquals(3, store.readableDatabase.version)
                 assertEquals("file", store.search(listOf("old"),"积分",false).getJSONObject(0).getString("kind"))
                 assertEquals("微积分", store.readPassage("old","正文")!!.getString("text"))
                 assertEquals(1, store.handle(jo("type" to "deck")).getJSONArray("cards").length())

@@ -52,6 +52,11 @@ internal data class ImportedLibrary(
     val settings: com.allient.folio.home.LibrarySettings,
 )
 
+/** The deck is a single Android library entry. Single-note imports retain the shared path rules. */
+internal fun isLibraryBackupEntry(path: String): Boolean = path == DeckBackup.PATH ||
+    (ArchivePaths.isSafe(path) && (path == "manifest.json" || path == "library.json.zst" ||
+        path.startsWith("assets/") || (path.startsWith("notebooks/") && path.endsWith("/notebook.json.zst"))))
+
 /**
  * Temporary files of exports and restores in the cache. A killed process leaves them behind; a later run removes them.
  * The app runs in one process, so whatever is in use now is [claim]ed here.
@@ -118,7 +123,7 @@ internal class NotebookFiles(
             val document = PdfDocument()
             try {
                 note.pages.forEachIndexed { index, page ->
-                    val (width, height) = exportPageSize(note)
+                    val (width, height) = exportPageSize(note, page)
                     val pdfPage = document.startPage(PdfDocument.PageInfo.Builder(width, height, index + 1).create())
                     try { drawExportPage(pdfPage.canvas, note, page) }
                     finally { document.finishPage(pdfPage) }
@@ -129,7 +134,7 @@ internal class NotebookFiles(
     }
 
     fun exportPng(note: Notebook, page: NotebookPage): File = exportFile(note.title, "png").also { output ->
-        val (width, height) = exportPageSize(note)
+        val (width, height) = exportPageSize(note, page)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             drawExportPage(android.graphics.Canvas(bitmap), note, page)
@@ -140,18 +145,21 @@ internal class NotebookFiles(
 
     /** A page as exports draw it, [scale] times their size. The caller recycles it. */
     fun pagePicture(note: Notebook, page: NotebookPage, scale: Float): Bitmap {
-        val (width, height) = exportPageSize(note)
+        val (width, height) = exportPageSize(note, page)
         val bitmap = Bitmap.createBitmap((width * scale).roundToInt(), (height * scale).roundToInt(), Bitmap.Config.ARGB_8888)
         try { drawExportPage(android.graphics.Canvas(bitmap).apply { scale(scale, scale) }, note, page) } catch (error: Throwable) { bitmap.recycle(); throw error }
         return bitmap
     }
 
     /** 1200 × 1920 for portrait pages; a wide page keeps its shape at the 1920-wide size it was imported at. */
-    private fun exportPageSize(note: Notebook): Pair<Int, Int> =
-        note.widePageAspect?.let { 1920 to (1920 * it).roundToInt().coerceAtLeast(1) } ?: (1200 to 1920)
+    private fun exportPageSize(note: Notebook, page: NotebookPage): Pair<Int, Int> {
+        val width = if (note.widePageAspect != null) 1920 else 1200
+        val scale = if (note.infiniteCanvas) 1f else page.heightScale
+        return width to (width * pageHeightRatio(note.widePageAspect ?: 0f) * scale).roundToInt().coerceAtLeast(1)
+    }
 
     private fun drawExportPage(canvas: android.graphics.Canvas, note: Notebook, page: NotebookPage) {
-        if (!note.infiniteCanvas) { val (width, height) = exportPageSize(note); NotebookRenderer.drawPage(canvas, page, width, height, context.filesDir); return }
+        if (!note.infiniteCanvas) { val (width, height) = exportPageSize(note, page); NotebookRenderer.drawPage(canvas, page, width, height, context.filesDir); return }
         val bounds = worldContentBounds(page)
         val scale = minOf(1120f/(bounds.width()*600f).coerceAtLeast(1f),1840f/(bounds.height()*960f).coerceAtLeast(1f))
         canvas.drawColor(com.allient.folio.InfinitePaper.parse(page.template)?.background ?: Color.WHITE)
@@ -210,6 +218,7 @@ internal class NotebookFiles(
         notebooks: List<Notebook>, settings: com.allient.folio.home.LibrarySettings, checkActive: () -> Unit = {},
         /** The reader data to include; without it a copy is made for this export. */
         reader: ReaderSnapshot? = null,
+        deck: DeckBackup? = null,
     ): File = backingUp {
         require(notebooks.map { it.id }.distinct().size == notebooks.size) { "Notebook IDs must be unique." }
         requireUser(notebooks.size + 2 <= MAX_BACKUP_ENTRIES, R.string.error_backup_too_many_files) { "Library backup contains too many files." }
@@ -218,9 +227,15 @@ internal class NotebookFiles(
         // A folder deleted for good unfiles its books in a separate step, so a stored book can still point to it. The app
         // shows such a book as unfiled and the archive says the same; the stored book is left as it is.
         val folderIds = settings.folders.mapTo(hashSetOf()) { it.id }
-        val manifest = ArchiveJson.manifest("library", System.currentTimeMillis(), notebooks.size, "libraryPath", "library.json.zst")
+        val base = ArchiveJson.manifest("library", System.currentTimeMillis(), notebooks.size, "libraryPath", "library.json.zst")
+        var captured: DeckBackup? = null
         try {
-            writeArchive("Folio Library Backup", verify = { beforeVerify(it); verifyLibraryBackup(it, notebooks, checkActive, marks) }, checkActive = checkActive) { archive ->
+            val snapshot = deck ?: DeckBackup.capture(context, checkActive).also { captured = it }
+            val manifest = if (snapshot.file == null) base else JSONObject(base).put(DeckBackup.HASH, snapshot.digest).toString()
+            writeArchive("Folio Library Backup", verify = {
+                beforeVerify(it)
+                verifyLibraryBackup(it, notebooks, checkActive, marks, snapshot.digest)
+            }, checkActive = checkActive) { archive ->
                 archive.stored("manifest.json", manifest.toByteArray(Charsets.UTF_8))
                 val index = notebooks.map { note ->
                     val path = "notebooks/${safeName(note.id)}/notebook.json.zst"
@@ -229,10 +244,15 @@ internal class NotebookFiles(
                 }
                 val head = ArchiveJson.libraryHead(settings, index)
                 archive.library("library.json.zst", head, marks, folderIds)
-                requireUser(notebooks.size + assets.files.size + 2 <= MAX_BACKUP_ENTRIES, R.string.error_backup_too_many_files) { "Library backup contains too many files." }
+                val entries = notebooks.size + assets.files.size + 2 + if (snapshot.file != null) 1 else 0
+                requireUser(entries <= MAX_BACKUP_ENTRIES, R.string.error_backup_too_many_files) { "Library backup contains too many files." }
+                snapshot.file?.let { archive.count(snapshot.bytes); archive.packedEntry(DeckBackup.PATH, it) }
                 archive.assets(assets.files)
             }
-        } finally { if (reader == null) marks.close() }
+        } finally {
+            captured?.close()
+            if (reader == null) marks.close()
+        }
     }
 
     /**
@@ -259,10 +279,13 @@ internal class NotebookFiles(
      * the same number of pages, strokes and points, and every file they reference with the same content. It also fails on
      * what [importLibraryBackup] would refuse. With [reader], its books and annotations must be the archive's.
      */
-    fun verifyLibraryBackup(archive: File, notebooks: List<Notebook>, checkActive: () -> Unit = {}, reader: ReaderSnapshot? = null) {
+    fun verifyLibraryBackup(
+        archive: File, notebooks: List<Notebook>, checkActive: () -> Unit = {},
+        reader: ReaderSnapshot? = null, expectedDeckDigest: String? = null,
+    ) {
         try {
             archive.inputStream().use { BackupArchiveVerifier.verify(CheckedInput(it, checkActive), notebooks.size) }
-            java.util.zip.ZipFile(archive).use { zip -> verifyContent(zip, notebooks, checkActive, reader) }
+            java.util.zip.ZipFile(archive).use { zip -> verifyContent(zip, notebooks, checkActive, reader, expectedDeckDigest) }
         } catch (error: Exception) {
             if (error is kotlin.coroutines.cancellation.CancellationException) throw error
             throw UserIoException(R.string.error_backup_verify, "The backup could not be verified: ${error.message}", cause = error)
@@ -271,11 +294,21 @@ internal class NotebookFiles(
 
     private data class Content(val pages: Int, val strokes: Long, val points: Long, val files: List<Pair<Long, Long>>)
 
-    private fun verifyContent(zip: java.util.zip.ZipFile, notebooks: List<Notebook>, checkActive: () -> Unit, reader: ReaderSnapshot?) {
+    private fun verifyContent(
+        zip: java.util.zip.ZipFile, notebooks: List<Notebook>, checkActive: () -> Unit,
+        reader: ReaderSnapshot?, expectedDeckDigest: String?,
+    ) {
         fun entry(name: String) = checkNotNull(zip.getEntry(name)) { "Missing entry $name" }
         fun open(item: ZipEntry): InputStream = CheckedInput(zip.getInputStream(item), checkActive)
-        zip.entries().asSequence().forEach { check(isSafeArchivePath(it.name)) { "Invalid entry ${it.name}" } }
-        requireLibraryManifest(notebookReader.metadata(open(entry("manifest.json")).use { it.reader().readText() }))
+        zip.entries().asSequence().forEach { check(isLibraryBackupEntry(it.name)) { "Invalid library entry" } }
+        val manifest = notebookReader.metadata(open(entry("manifest.json")).use { it.reader().readText() })
+        requireLibraryManifest(manifest)
+        val deckEntries = zip.entries().asSequence().filter { it.name == DeckBackup.PATH }.toList()
+        val deckDigest = DeckBackup.manifestDigest(manifest, deckEntries.size)
+        check(expectedDeckDigest == null || expectedDeckDigest == deckDigest) { "Backup deck differs from the snapshot." }
+        deckEntries.singleOrNull()?.let {
+            BoundedInput(ZstdInputStream(open(it)), limits.totalBytes).use { input -> DeckBackup.verify(input, deckDigest) }
+        }
         val sources = hashMapOf<String, Pair<Long, Long>>()
         val entries = hashMapOf<String, Pair<Long, Long>>()
         val index = entry("library.json.zst")
@@ -428,6 +461,7 @@ internal class NotebookFiles(
         try {
             val jsonEntries = mutableMapOf<String, File>()
             var libraryCompressed: File? = null
+            var deckCompressed: File? = null
             val assetPaths = mutableMapOf<String, String>()
             var expandedTotal = 0L
             var assetBytes = 0L
@@ -438,7 +472,7 @@ internal class NotebookFiles(
                     val entry = zip.nextEntry ?: break
                     requireUser(++entryCount <= MAX_BACKUP_ENTRIES, R.string.error_backup_too_many_files) { "Library backup contains too many files." }
                     if (entry.isDirectory) { zip.closeEntry(); continue }
-                    requireUser(isSafeArchivePath(entry.name), R.string.error_backup_damaged) { "Invalid library backup entry." }
+                    requireUser(isLibraryBackupEntry(entry.name), R.string.error_backup_damaged) { "Invalid library backup entry." }
                     when {
                         entry.name == "manifest.json" -> {
                             requireUser(manifest == null, R.string.error_backup_damaged) { "Library backup has duplicate manifests." }
@@ -451,6 +485,12 @@ internal class NotebookFiles(
                             val file = File(scratch, UUID.randomUUID().toString())
                             file.outputStream().use { expandedTotal += boundedCopy(zip, it, limits.totalBytes, R.string.error_backup_too_large) }
                             libraryCompressed = file
+                        }
+                        entry.name == DeckBackup.PATH -> {
+                            requireUser(deckCompressed == null, R.string.error_backup_damaged) { "Duplicate deck data." }
+                            val file = File(scratch, UUID.randomUUID().toString())
+                            file.outputStream().use { expandedTotal += boundedCopy(zip, it, limits.totalBytes, R.string.error_backup_too_large) }
+                            deckCompressed = file
                         }
                         entry.name.startsWith("notebooks/") && entry.name.endsWith("/notebook.json.zst") -> {
                             requireUser(!jsonEntries.containsKey(entry.name), R.string.error_backup_damaged) { "Library backup has duplicate notebook data." }
@@ -473,6 +513,8 @@ internal class NotebookFiles(
             } }
             val archiveManifest = requireNotNull(manifest) { "Backup archive manifest is missing." }
             requireLibraryManifest(archiveManifest)
+            val packedDeck = deckCompressed
+            val deckDigest = DeckBackup.manifestDigest(archiveManifest, if (packedDeck == null) 0 else 1)
             val libraryFile = requireNotNull(libraryCompressed) { "Library index is missing." }
             val libraryPasses = mutableListOf<BoundedInput>()
             val libraryText = {
@@ -497,6 +539,7 @@ internal class NotebookFiles(
             requireUser(records.length == archiveManifest.optInt("notebookCount", -1), R.string.error_backup_damaged) { "Library backup notebook count does not match its manifest." }
             val usedPaths = mutableSetOf<String>()
             val recordIds = mutableSetOf<String>()
+            val deckPages = mutableMapOf<Pair<String, String>, Pair<String, String>>()
             val notebooks = (0 until records.length).map { index ->
                 checkActive()
                 val record = records.getObject(index)
@@ -511,8 +554,10 @@ internal class NotebookFiles(
                 val pageIds = note.pages.associate { it.id to UUID.randomUUID().toString() }
                 requireUniquePageIds(note.pages.map { it.id })
                 val lastPage = pageIds[note.lastViewedPageId]
+                val newId = UUID.randomUUID().toString()
+                if (packedDeck != null) pageIds.forEach { (old, new) -> deckPages[note.id to old] = newId to new }
                 note.copy(
-                    id = UUID.randomUUID().toString(), updatedAt = System.currentTimeMillis(),
+                    id = newId, updatedAt = System.currentTimeMillis(),
                     folderId = note.folderId?.let(folderIdMap::get), deletedAt = if (note.deletedAt > 0) restoredAt else 0,
                     pages = note.pages.map { page -> page.copy(
                         id = pageIds.getValue(page.id),
@@ -528,16 +573,23 @@ internal class NotebookFiles(
             val downloaded = libraryJson.optArray("downloadedTemplates")?.let { array ->
                 (0 until array.length).map { array.getString(it) }.toSet()
             }.orEmpty()
-            libraryJson.optObject("reader")?.let { reader ->
-                // Reader backups contain metadata and source URI references only; they never carry book files.
-                requireReaderFolders(libraryJson, oldFolderIds)
-                readerBooks(reader).forEach { book -> folderOf(book)?.let { book.put("folderId", folderIdMap.getValue(it)) } }
-                // Last, in one transaction: a failure anywhere leaves the reader database as it was.
-                ReaderStore(context).use { store ->
-                    reader.getArray("documents")
-                    store.restore(reader.getInt("version"), readerBooks(reader)) { action ->
-                        LibraryJson.readAnnotations(libraryText, limits) { book, json -> checkActive(); action(book, json) }
+            fun restoreReader() {
+                libraryJson.optObject("reader")?.let { reader ->
+                    // Reader backups contain metadata and source URI references only; they never carry book files.
+                    requireReaderFolders(libraryJson, oldFolderIds)
+                    readerBooks(reader).forEach { book -> folderOf(book)?.let { book.put("folderId", folderIdMap.getValue(it)) } }
+                    ReaderStore(context).use { store ->
+                        reader.getArray("documents")
+                        store.restore(reader.getInt("version"), readerBooks(reader)) { action ->
+                            LibraryJson.readAnnotations(libraryText, limits) { book, json -> checkActive(); action(book, json) }
+                        }
                     }
+                }
+            }
+            if (packedDeck == null) restoreReader() else {
+                val input = CheckedInput(packedDeck.inputStream(), checkActive)
+                BoundedInput(ZstdInputStream(input), limits.totalBytes - decodedBytes).use {
+                    DeckBackup.restore(context, it, deckDigest, deckPages, ::restoreReader)
                 }
             }
             staging.delete() // Only removes the folder when the backup had no assets.
@@ -639,11 +691,15 @@ internal class NotebookFiles(
                     }
                     writer.flush()
                 }
-                val (size, crc) = CheckedInput(packed.inputStream(), checkActive).use(::fingerprint)
-                zip.putNextEntry(entryNamed(path).apply { method = ZipEntry.STORED; this.size = size; compressedSize = size; this.crc = crc })
-                CheckedInput(packed.inputStream(), checkActive).use { it.copyTo(zip) }
-                zip.closeEntry()
+                packedEntry(path, packed)
             } finally { packed.delete(); ScratchFiles.release(packed) }
+        }
+
+        fun packedEntry(path: String, packed: File) {
+            val (size, crc) = CheckedInput(packed.inputStream(), checkActive).use(::fingerprint)
+            zip.putNextEntry(entryNamed(path).apply { method = ZipEntry.STORED; this.size = size; compressedSize = size; this.crc = crc })
+            CheckedInput(packed.inputStream(), checkActive).use { it.copyTo(zip) }
+            zip.closeEntry()
         }
 
         /** `library.json`: [head] (the library without "reader") and the reader data, a book or annotation at a time. */

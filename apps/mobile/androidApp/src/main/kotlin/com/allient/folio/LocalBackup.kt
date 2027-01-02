@@ -261,12 +261,14 @@ internal object BackupArchiveVerifier {
         var manifest: JObject? = null
         var notebookEntries = 0
         var library = false
+        var deckEntries = 0
         try {
             val zip = ZipInputStream(tail.buffered())
             val buffer = ByteArray(64 * 1024)
             while (true) {
                 val entry = zip.nextEntry ?: break
-                entries++
+                if (++entries > BackupSizes.MAX_BACKUP_ENTRIES || !isLibraryBackupEntry(entry.name))
+                    throw IOException("Invalid library backup entry.")
                 val bytes = if (entry.name == "manifest.json") java.io.ByteArrayOutputStream() else null
                 while (true) {
                     val count = zip.read(buffer); if (count < 0) break
@@ -274,7 +276,11 @@ internal object BackupArchiveVerifier {
                 }
                 when {
                     bytes != null -> { if (manifest != null) throw IOException("Backup has duplicate manifests."); manifest = notebookReader.metadata(bytes.toString("UTF-8")) }
-                    entry.name == "library.json.zst" -> library = true
+                    entry.name == "library.json.zst" -> {
+                        if (library) throw IOException("Backup has duplicate library indexes.")
+                        library = true
+                    }
+                    entry.name == DeckBackup.PATH -> deckEntries++
                     entry.name.startsWith("notebooks/") && entry.name.endsWith("/notebook.json.zst") -> notebookEntries++
                 }
                 zip.closeEntry()
@@ -287,6 +293,7 @@ internal object BackupArchiveVerifier {
         if (found.optString("format") !in FolioFormat.archiveFormats || found.optString("archiveType") != "library") throw IOException("Backup archive has an unexpected manifest.")
         if (found.optInt("notebookCount", -1) != expectedNotebookCount || notebookEntries != expectedNotebookCount) throw IOException("Backup archive notebook count does not match the library.")
         if (!library) throw IOException("Backup archive has no library index.")
+        DeckBackup.manifestDigest(found, deckEntries)
         val directoryEntries = tail.endOfCentralDirectoryEntries() ?: throw IOException("Backup archive is truncated.")
         if (directoryEntries != entries) throw IOException("Backup archive directory does not match its contents.")
         return tail.total
@@ -463,6 +470,7 @@ internal class LocalBackupRunner(
         var archive: File? = null
         var copy: BackupSnapshot? = null
         var reader: ReaderSnapshot? = null
+        var deck: DeckBackup? = null
         var copyDirectory: File? = null
         try {
             // The backup reads a private copy of the database, which needs room of its own.
@@ -474,9 +482,11 @@ internal class LocalBackupRunner(
             val opened = storage.openBackupSnapshot(directory, checkActive, onRowCopied).also { copy = it }
             val snapshot = opened.library
             val marks = ReaderStore(context).use { it.openSnapshot() }.also { reader = it }
+            val cards = DeckBackup.capture(context, checkActive).also { deck = it }
             var readerChars = 0L
             val signature = LocalBackupWorker.signature(snapshot) { emit ->
                 marks.writeJson { _, text -> checkActive(); readerChars += text.length; emit(text) }
+                if (cards.file != null) emit("deck=${cards.digest}")
             }
             if (!force && signature == settings.signature && settings.error == null) {
                 store.upToDate(settings, startedAt)
@@ -484,12 +494,12 @@ internal class LocalBackupRunner(
             }
             checkActive()
             val files = files()
-            val estimate = files.estimateLibraryBackupBytes(snapshot.notebooks, checkActive) + readerChars
+            val estimate = files.estimateLibraryBackupBytes(snapshot.notebooks, checkActive) + readerChars + cards.bytes
             val needed = maxOf(2 * estimate, MIN_FREE_BYTES)
             // [localFree] was measured before the copy was made, so the copy comes out of it.
-            val free = minOf(localFree - databaseBytes, folder.freeBytes() ?: Long.MAX_VALUE)
+            val free = minOf(localFree - databaseBytes - (cards.file?.length() ?: 0L), folder.freeBytes() ?: Long.MAX_VALUE)
             if (free < needed) return lowSpace(settings, needed, free)
-            archive = files.exportLibraryBackup(snapshot.notebooks, snapshot.settings, checkActive, marks)
+            archive = files.exportLibraryBackup(snapshot.notebooks, snapshot.settings, checkActive, marks, cards)
             val name = BackupNames.create(now())
             val saved = folder.write(archive, name, snapshot.notebooks.size, checkActive)
             store.success(settings, name, signature, startedAt)
@@ -502,6 +512,7 @@ internal class LocalBackupRunner(
             archive?.delete()
             runCatching { copy?.close() }
             runCatching { reader?.close() }
+            runCatching { deck?.close() }
             copyDirectory?.let { it.deleteRecursively(); ScratchFiles.release(it) }
             storage.close()
         }

@@ -28,12 +28,12 @@ import kotlin.math.*
 
 internal enum class QuestionShape(val label:String) { Rect("矩形圈题"), Free("自由圈题"), Screen("截取可见笔记"), Scan("AI 扫屏背诵") }
 
-private data class Sheet(val page:NotebookPage,val x:Float,val y:Float,val width:Float,val height:Float,
+internal data class ChatSheet(val page:NotebookPage,val x:Float,val y:Float,val width:Float,val height:Float,
                          val clip:RectF)
 
 // Take geometry on the UI thread. Only notebook data, never a screenshot of the window, goes to the renderer.
 private fun sheets(origin:Offset, pages:List<NotebookPage>, active:NotebookPage, canvas:InkCanvasView?,
-                   visible:Map<String,WeakReference<InkCanvasView>>, stacked:Boolean):List<Sheet> {
+                   visible:Map<String,WeakReference<InkCanvasView>>, stacked:Boolean):List<ChatSheet> {
     val found=if(stacked) visible.mapNotNull { (id,ref) ->
         val view=ref.get()?.takeIf{it.isAttachedToWindow && it.isShown} ?: return@mapNotNull null
         val page=if(id==active.id) active else pages.firstOrNull{it.id==id} ?: return@mapNotNull null
@@ -48,7 +48,7 @@ private fun sheets(origin:Offset, pages:List<NotebookPage>, active:NotebookPage,
         val x=left-offset.x*w;val y=top-offset.y*h
         val clip=RectF(left,top,left+view.width,top+view.height)
         if(!view.infiniteCanvas && !clip.intersect(x,y,x+w,y+h))return@mapNotNull null
-        Sheet(page,x,y,w,h,clip)
+        ChatSheet(page,x,y,w,h,clip)
     }
 }
 
@@ -73,7 +73,7 @@ internal class StudyCrop(val page: NotebookPage, val side: Boolean, val area: Re
     }
 }
 
-private fun cropTarget(points:List<Offset>, layers:List<Sheet>, side:Boolean): StudyCrop? {
+private fun cropTarget(points:List<Offset>, layers:List<ChatSheet>, side:Boolean): StudyCrop? {
     val bounds = RectF(points.minOf { it.x },points.minOf { it.y },points.maxOf { it.x },points.maxOf { it.y })
     val sheet = layers.singleOrNull { RectF.intersects(bounds,it.clip) } ?: return null
     fun local(r: RectF) = RectF((r.left-sheet.x)/sheet.width,(r.top-sheet.y)/sheet.height,
@@ -81,7 +81,7 @@ private fun cropTarget(points:List<Offset>, layers:List<Sheet>, side:Boolean): S
     return StudyCrop(sheet.page,side,local(bounds),local(sheet.clip))
 }
 
-private fun renderCrop(dir:File,points:List<Offset>,sheets:List<Sheet>):String {
+private fun renderCrop(dir:File,points:List<Offset>,sheets:List<ChatSheet>):String {
     val left=points.minOf{it.x};val top=points.minOf{it.y}
     val width=points.maxOf{it.x}-left;val height=points.maxOf{it.y}-top
     require(min(width,height)>8 && sheets.isNotEmpty())
@@ -107,6 +107,41 @@ private fun renderCrop(dir:File,points:List<Offset>,sheets:List<Sheet>):String {
     }
     require(drawn)
     return bmp.forChat()
+}
+
+/** Frozen page transform and polygon. Never recapture a different page or silently widen the selection. */
+internal class ChatCrop private constructor(
+    val id:String, private val path:List<Offset>, private val sheets:List<ChatSheet>,
+    val preview:String
+) {
+    val pageId get()=sheets.singleOrNull()?.page?.id
+
+    companion object {
+        fun capture(dir:File,path:List<Offset>,layers:List<ChatSheet>):ChatCrop {
+            val bounds=RectF(path.minOf{it.x},path.minOf{it.y},path.maxOf{it.x},path.maxOf{it.y})
+            val involved=layers.filter{RectF.intersects(it.clip,bounds)}
+            val preview=renderCrop(dir,path,involved)
+            return ChatCrop(java.util.UUID.randomUUID().toString(),path.toList(),involved,preview)
+        }
+    }
+
+    // Recheck the actual pixels when a participating page changed. A mark outside a
+    // freehand lasso (even inside its bounding rectangle) does not invalidate the preview.
+    fun reread(dir:File,notes:List<Notebook>):ChatCrop? {
+        var changed=false
+        val latest=sheets.map { old ->
+            val page=notes.asSequence().filter { it.deletedAt==0L }.flatMap { it.pages.asSequence() }
+                .singleOrNull{it.id==old.page.id} ?: return null
+            if(page!==old.page) changed=true
+            old.copy(page=page)
+        }
+        if(!changed)return this
+        val image=renderCrop(dir,path,latest)
+        return ChatCrop(id,path,latest,image)
+    }
+
+    fun packet(refresh:Boolean=false)=jo("type" to "file","captureId" to id,"image" to preview,
+        "multi" to (sheets.size>1),"refreshed" to refresh)
 }
 
 private fun rectangle(a:Offset,b:Offset)=listOf(a,Offset(b.x,a.y),b,Offset(a.x,b.y))
@@ -138,8 +173,9 @@ internal fun QuestionCapture(panel:StudyPanel,pages:List<NotebookPage>,page:Note
                     val image = withContext(Dispatchers.IO){ renderCrop(ctx.filesDir,rect,listOf(layer)) }
                     panel.scan = ScanPreview(crop,image)
                 } else {
-                    val image=withContext(Dispatchers.IO){renderCrop(ctx.filesDir,poly,layers)}
-                    panel.show(jo("type" to "file","image" to image))
+                    val shot=withContext(Dispatchers.IO){ChatCrop.capture(ctx.filesDir,poly,layers)}
+                    panel.chatCrop=shot
+                    panel.show(shot.packet())
                 }
                 panel.capture=null
             } catch(e:CancellationException){throw e}

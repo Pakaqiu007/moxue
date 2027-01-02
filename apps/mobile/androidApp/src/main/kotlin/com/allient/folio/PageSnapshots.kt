@@ -24,7 +24,7 @@ internal object PageSnapshots {
     fun render(page: NotebookPage, width: Int, height: Int, filesDir: File, pageWidth: Int = 0, pageHeight: Int = 0): Bitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val drawWidth = if (pageWidth > 0) pageWidth.coerceAtMost(width) else width
-        val drawHeight = if (pageHeight > 0) pageHeight else height
+        val drawHeight = ((if (pageHeight > 0) pageHeight else height) * page.heightScale).toInt()
         val paths = page.images.map { it.path }.distinct()
         val edge = NotebookImageStore.edgeFor(paths.size)
         // Decoding here also warms the shared cache, so the real canvas finds the same images ready when the page lands.
@@ -55,4 +55,3 @@ internal fun rememberPageSnapshot(page: NotebookPage?, widthPx: Int, heightPx: I
             value = withContext(Dispatchers.Default) { PageSnapshots.render(page, widthPx, heightPx, filesDir, pageWidthPx, pageHeightPx).asImageBitmap() }
         }
     }
-

@@ -24,17 +24,13 @@ fun NotebookPage.canTakeTemplate(): Boolean {
     if (layers.none { it.id == TEMPLATE_LAYER } && layers.size >= MAX_NOTEBOOK_LAYERS) return false
     val visible = layers.filter { it.visible }.mapTo(hashSetOf()) { it.id }
     // Imports fit a page's picture to the page: centred, and as wide or as tall as it.
-    fun centred(start: Float, size: Float) = kotlin.math.abs(start - (1f - size) / 2f) < .001f
-    return images.none { image ->
-        image.layerId != TEMPLATE_LAYER && image.layerId in visible && centred(image.x, image.width) && centred(image.y, image.height) &&
-            (image.width > .999f || image.height > .999f)
-    }
+    return images.none { image -> image.layerId != TEMPLATE_LAYER && image.layerId in visible && isFittedPicture(image) }
 }
 
 /** [picture] as the page's background, replacing an earlier template picture. Unchanged where [canTakeTemplate] is false. */
 fun NotebookPage.withTemplatePicture(picture: InkImage): NotebookPage {
     if (!canTakeTemplate()) return this
-    val added = picture.copy(id = newId(), layerId = TEMPLATE_LAYER, z = TEMPLATE_Z)
+    val added = placeTemplate(picture).copy(id = newId(), layerId = TEMPLATE_LAYER, z = TEMPLATE_Z)
     return copy(
         layers = if (layers.any { it.id == TEMPLATE_LAYER }) layers else listOf(InkLayer(TEMPLATE_LAYER, "Page", locked = true)) + layers,
         images = listOf(added) + images - templatePictures().toSet(),
@@ -58,5 +54,5 @@ fun NotebookPage.blankLike(): NotebookPage {
     val pictures = templatePictures()
     val layer = layers.firstOrNull { it.id == TEMPLATE_LAYER }
     if (pictures.isEmpty() || layer == null) return blank
-    return blank.copy(layers = listOf(layer.copy(locked = true)) + blank.layers, images = pictures.map { it.copy(id = newId()) })
+    return blank.copy(layers = listOf(layer.copy(locked = true)) + blank.layers, images = pictures.map { originalFrame(it).copy(id = newId()) })
 }

@@ -1,3 +1,10 @@
+import {analyse} from './learning.js'
+for (const suffix of ['review\n{"question":"复合函数","problemType":"求导","mistake":"漏因子"}','\x60\x60\x60 Review \n{"mistake":"漏因子"}\x60\x60\x60','\x60\x60\x60json\n{"question":"复合函数","problemType":"求导","mistake":"漏因子","tags":[]}\x60\x60\x60']){
+ const {body,mistake}=analyse('先求内层导数。\n'+suffix)
+ assert.equal(body.trim(),'先求内层导数。')
+ assert.equal(mistake,'漏因子')
+}
+assert.equal(analyse('保留文字\nreview\n{"mistake":"').body.trim(),'保留文字')
 import {parsePodcast,locator} from './studio.js'
 import {chromium} from 'playwright-core'
 import {parse,validate,blocks,response} from './protocol.js'
@@ -390,14 +397,17 @@ try{
   assert.equal(await page.evaluate(()=>captureCheckPacket.type),'captureCheck')
   await page.evaluate(()=>{
    const cv=document.createElement('canvas');cv.getContext('2d').fillText('step',5,15)
-   receive({type:'file',image:cv.toDataURL('image/jpeg')})
+   receive({type:'file',captureId:'rewrite-original',image:cv.toDataURL('image/jpeg')})
   })
   await page.waitForFunction(()=>document.querySelector('#preview img')?.naturalWidth)
   await page.getByText('批改我的重写步骤',{exact:true}).click()
+  assert.equal(await page.evaluate(()=>verifyCropPacket.id),'rewrite-original')
+  await page.evaluate(()=>receive({type:'cropChecked',id:'rewrite-original',ticket:verifyCropPacket.ticket,ok:true}))
   assert.match(await page.evaluate(()=>askPacket.messages.at(-1).content),/错题重做批改/)
   await page.evaluate(()=>receive({type:'end',request:askPacket.request}))
   console.log('PASS: lightweight split, math formula fix, guided solve and check-rewrite lasso')
  }
+ await reviewCropChecks(page)
  {
   // StudyCoach weak points, explicit consent before generate, separate hint/explanation toggles, note jump & outcome writeback.
   await page.evaluate(()=>receive({type:'init',sessions:[],page:'note1',origin:{noteId:'book1',noteName:'高数草稿本',pageId:'note1',pageIndex:0},full:true,home:false,profile:{ready:true,vision:true}}))
@@ -449,5 +459,155 @@ try{
   console.log('PASS: StudyCoach weak points, consent dialog, isolated hint/explanation, jump & outcome writeback')
  }
  assert.deepEqual(errors,[])
+ await (await import('./deck.test.mjs')).deckChecks(browser,html)
+ await (await import('./adaptive.test.mjs')).adaptiveChecks(browser,html)
  console.log('PASS')
 }finally{await browser.close()}
+
+async function reviewCropChecks(page){
+ const feed=d=>page.evaluate(d=>receive(d),d)
+ const click=name=>page.getByRole('button',{name,exact:true}).click()
+ const count=()=>page.evaluate(()=>asks)
+ const privateText=/甲专属题干|甲专属答案|甲专属错因|错题重做批改/
+ const init=()=>feed({type:'init',sessions:[],page:'paper',full:false,profile:{ready:true,vision:true}})
+ const begin=async()=>{
+  await init()
+  await feed({type:'review',id:'review-a',card:{question:'甲专属题干',answer:'甲专属答案',mistake:'甲专属错因',images:[],widgets:[]}})
+  await click('✎ 圈画批改重写')
+ }
+ const [a,b]=await page.evaluate(()=>['one','two'].map(label=>{
+  const canvas=document.createElement('canvas'),g=canvas.getContext('2d')
+  g.fillStyle='white';g.fillRect(0,0,300,150);g.fillStyle='black';g.fillText(label,5,15)
+  return canvas.toDataURL('image/jpeg')
+ }))
+ const file=async(image,captureId,refreshed=false)=>{
+  await feed({type:'file',image,captureId,refreshed})
+  await page.waitForFunction(()=>document.querySelector('#preview img')?.naturalWidth)
+ }
+ const verify=async(id,ok=true)=>{
+  const result=await page.evaluate(()=>verifyCropPacket)
+  assert.equal(result.id,id)
+  await feed({type:'cropChecked',id,ticket:result.ticket,ok})
+ }
+ const finish=async(error='')=>page.evaluate(error=>{
+  const request=askPacket.request
+  if(!error)receive({type:'delta',request,text:'合成反馈'})
+  receive({type:'end',request,error})
+ },error)
+ const ordinary=async(image,id)=>{
+  const before=await count()
+  assert.equal(await page.locator('#preview .quick').getByText('批改我的重写步骤').count(),0)
+  await click('检查解题过程')
+  if(id)await verify(id)
+  assert.equal(await count(),before+1)
+  assert.equal(await page.evaluate(image=>askPacket.image===image,image),true)
+  assert.equal(await page.evaluate(re=>askPacket.messages.some(m=>re.test(m.content)),privateText),false)
+  await finish()
+ }
+ // Removing a capture consumes the check, including its unedited placeholder.
+ await begin();await file(a,'removed');await click('移除图片')
+ assert.equal(await page.evaluate(()=>dismissCropPacket.id),'removed')
+ assert.equal(await page.inputValue('#composer textarea'),'')
+ await file(b,'next');await ordinary(b,'next')
+ // File picker images have no capture ID. Neither they nor a later crop can claim the check.
+ await begin();await file(b);await ordinary(b)
+ await file(a,'unrelated');await ordinary(a,'unrelated')
+ await begin();await page.click('#add');await file(b,'another-chat');await ordinary(b,'another-chat')
+ // Replace while verification is pending. Neither a late success nor a stale
+ // refresh may send the old question or restore the old shortcuts.
+ await begin();await file(a,'checking')
+ const before=await count()
+ await click('指出哪一步错了')
+ assert.equal(await count(),before)
+ assert.doesNotMatch(await page.inputValue('#composer textarea'),privateText)
+ await page.fill('#composer textarea','只核对乙题')
+ await file(a,'replacement')
+ await verify('checking')
+ await feed({type:'file',image:b,captureId:'checking',refreshed:true})
+ assert.equal(await count(),before)
+ assert.equal(await page.inputValue('#composer textarea'),'只核对乙题')
+ await ordinary(a,'replacement')
+ // A refresh of the same native selection and a profile redraw keep its binding.
+ await begin();await file(a,'refresh')
+ await click('批改我的重写步骤');await verify('refresh',false)
+ await click('更新题图');await file(b,'refresh',true)
+ await feed({type:'profile',profile:{ready:true,vision:true}})
+ await click('只给下一步提示');await verify('refresh')
+ const checked=()=>page.evaluate(image=>{
+  const text=askPacket.messages.at(-1).content
+  return askPacket.image===image&&['甲专属题干','甲专属答案','甲专属错因','只给下一步提示'].every(part=>text.includes(part))
+ },b)
+ assert.equal(await checked(),true)
+ assert.equal(await page.evaluate(re=>re.test(JSON.stringify(savePacket.sessions)),privateText),false)
+ await finish('模拟中断')
+ // Retry can use only the reconfirmed original picture. The new draft and crop stay independent.
+ await file(a,'retry-other')
+ await page.fill('#composer textarea','乙题草稿')
+ const prior=await count()
+ await click('重新尝试')
+ assert.equal(await page.locator('.reuse img').getAttribute('src'),b)
+ assert.equal(await page.locator('.reuse img').evaluate(el=>el.clientHeight>=100),true)
+ assert.match(await page.locator('.reuse').innerText(),/甲专属题干/)
+ await click('取消')
+ assert.equal(await count(),prior)
+ await click('重新尝试');await click('用原图重试')
+ assert.equal(await checked(),true)
+ await finish()
+ await page.evaluate(()=>{window.readPicturePacket=null})
+ await click('重新生成')
+ // A successful retry replaces the question object, so the next retry resolves
+ // the saved picture by its opaque ID instead of reusing the new attachment.
+ await page.waitForFunction(()=>!!window.readPicturePacket)
+ assert.equal(await page.evaluate(()=>readPicturePacket.id===savePacket.sessions[0].messages[0].pictureId),true)
+ await page.evaluate(src=>receive({type:'picture',id:readPicturePacket.id,src}),b)
+ await click('用原图重试')
+ assert.equal(await checked(),true)
+ await finish()
+ assert.equal(await page.inputValue('#composer textarea'),'乙题草稿')
+ await ordinary(a,'retry-other')
+ // Older sessions saved the expanded grading text. Do not replay it as
+ // conversation context when checking a different attachment.
+ await feed({type:'init',page:'paper',full:false,profile:{ready:true,vision:true},sessions:[{
+  id:'old',title:'合成会话',page:'paper',messages:[
+   {role:'user',text:'【错题重做批改】\n原题：甲专属题干\n参考答案：甲专属答案\n上次错因：甲专属错因',attached:true},
+   {role:'assistant',parts:[{text:'合成反馈'}]}
+  ]
+ }]})
+ await file(b,'after-reload');await ordinary(b,'after-reload')
+ // Old messages are rendered through a view only. Preserve the original history and ordinary code.
+ const oldBody='保留正文 $x^2$。\n\n\x60\x60\x60js\nconst review = {mistake:1}\n\x60\x60\x60\n\n\x60\x60\x60\nreview\n{"question":"原函数","problemType":"复合求导","mistake":"旧字段","tags":[]}\n\x60\x60\x60'
+ const legacy=[{id:'history-v9',title:'自制旧会话',page:'paper',messages:[
+  {role:'user',text:'请解释 review 这个词'},
+  {role:'assistant',parts:[{text:oldBody}]}
+ ]}]
+ await feed({type:'init',page:'paper',profile:{ready:true,vision:true},sessions:legacy})
+ assert.match(await page.locator('main').innerText(),/请解释 review 这个词/)
+ assert.match(await page.locator('main .assistant').innerText(),/保留正文/)
+ assert.equal(await page.locator('main .assistant .katex').count(),1)
+ assert.match(await page.locator('main .assistant pre').innerText(),/const review/)
+ assert.doesNotMatch(await page.locator('main .assistant').innerText(),/problemType|旧字段/)
+ await page.fill('#composer textarea','继续')
+ await page.click('#send')
+ assert.equal(await page.evaluate(()=>savePacket.sessions[0].messages[1].parts[0].text),oldBody)
+ await finish()
+ await begin();await file(a,'default')
+ await page.click('#send');await verify('default')
+ assert.equal(await page.evaluate(()=>askPacket.messages.at(-1).content.includes('甲专属题干')),true)
+ await finish('中断')
+ await click('重新尝试')
+ const oldCount=await count()
+ await click('重新圈选')
+ await file(b,'replacement-question')
+ await click('批改我的重写步骤');await verify('replacement-question')
+ assert.equal(await page.evaluate(src=>askPacket.image===src&&askPacket.messages.at(-1).content.includes('甲专属题干'),b),true)
+ assert.equal(await count(),oldCount+1)
+ await finish()
+ await click('重新生成')
+ await page.evaluate(()=>{const img=document.querySelector('.reuse img');img.dispatchEvent(new Event('error'))})
+ assert.equal(await page.locator('.reuse .primary').isDisabled(),true)
+ await click('重新加载')
+ await page.waitForFunction(()=>!document.querySelector('.reuse .primary')?.disabled)
+ await click('取消')
+ assert.equal(await count(),oldCount+1)
+ console.log('PASS: rewrite crop binding, removal, replacement, stale verification, refresh and original-only retry')
+}

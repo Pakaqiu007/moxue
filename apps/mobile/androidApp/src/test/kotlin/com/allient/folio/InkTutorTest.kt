@@ -355,6 +355,10 @@ class InkTutorTest {
         assertEquals(boxes.first(),result.firstError?.box)
         assertEquals(listOf(1,2),result.independentErrors.map { it.box.step })
         assertEquals(listOf("漏项"),result.archive?.mistakeTags)
+        // Old report claims success in its summary while also listing errors. Keep it readable only.
+        assertEquals(InkCheckState.INSUFFICIENT,result.checkState)
+        assertNull(result.practiceStatus(v))
+        assertFalse(result.canArchive(v))
         assertTrue(runCatching { CoachProtocol.report(raw,v,InkAction.CHECK,"题",boxes.take(1)) }.isFailure)
     }
 

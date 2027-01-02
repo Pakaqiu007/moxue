@@ -151,7 +151,7 @@ internal class FrontBufferedInkController(
         val view = authoring ?: return false
         if (id == null) {
             if (!isReady) return false
-            heightUnits = JetpackInkEngine.heightUnits(width.toFloat(), height.toFloat())
+            heightUnits = engine.unitsFor(width.toFloat(), height.toFloat())
             transform.setScale(width / JetpackInkEngine.DOCUMENT_WIDTH * zoom, height / heightUnits * zoom)
             transform.postTranslate(panX - (frame?.translationX ?: 0f), panY - (frame?.translationY ?: 0f))
             // Start/finish inputs are owned by Ink's render-thread queue: don't mutate them.

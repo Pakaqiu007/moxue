@@ -34,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -207,7 +206,6 @@ class ReaderActivity : AppCompatActivity() {
         if (penSettings) GlobalPenSettingsDialog { penSettings = false }
         var gestures by remember { mutableStateOf(ReaderGesturePreferences.read(settings)) }
         var fingerDrawing by remember { mutableStateOf(FingerDrawing.read(editorPrefs)) }
-        LaunchedEffect(fingerDrawing) { editorPrefs.edit().putBoolean(FingerDrawing.KEY, fingerDrawing).apply() }
         var straightHighlighter by remember { mutableStateOf(editorPrefs.getBoolean("straightHighlighter", false)) }
         LaunchedEffect(straightHighlighter) { editorPrefs.edit().putBoolean("straightHighlighter", straightHighlighter).apply() }
         // The notebook's laser pointer, with the same saved colour, shape and fade time.
@@ -357,6 +355,8 @@ class ReaderActivity : AppCompatActivity() {
         // Continuous scroll stays while a pen or the eraser is picked; the pages on screen share what they know of the pen.
         val pdfList = pdfScroll && !pdfSpread && tool in listOf("Read", "Pen", "Eraser")
         val penState = remember { DocumentPenState() }
+        val bookPreview = remember { DocumentPreview() }
+        val seamlessReading = rememberSeamlessReading(editorPrefs)
         // The book's list, for the controls window: while it shows it covers the page, so it hands vertical drags on to the list.
         val pdfListHolder = remember { arrayOfNulls<androidx.compose.foundation.lazy.LazyListState>(1) }
         val pdfHandleHolder = remember { arrayOfNulls<FastScrollState>(1) }
@@ -570,6 +570,9 @@ class ReaderActivity : AppCompatActivity() {
                         }
                         AndroidView(factory={PdfPageReaderView(it)},update={ view ->
                             view.penState = penState
+                            view.documentZoom = onDocumentZoom != null
+                            view.documentPreview = if (view.documentZoom) bookPreview else null
+                            view.pageSeam.visible = view.documentZoom && !seamlessReading && index < session.pageCount - 1
                             view.show(session,index,records); view.tool=tool; view.chromeVisible=chromeVisible; view.brush=penBrush; view.inkColor=penBrush.color
                             view.cropFor = { neighbour ->
                                 cropRect ?: if (pdfContentFit) {
@@ -584,7 +587,6 @@ class ReaderActivity : AppCompatActivity() {
                             view.nightPages = nightPages
                             view.keepImageColours = pdfNightImages
                             view.setImageAdjustments(imageAdjustments)
-                            view.documentZoom = onDocumentZoom != null
                             if (onDocumentZoom != null) { view.onDocumentZoom = onDocumentZoom; view.applyDocumentViewport(pdfLiveZoom, pdfPanX, baseHeightPx) }
                             view.gestures = gestures; view.fingerDrawing = fingerDrawing; view.straightHighlighter = straightHighlighter
                             view.penButtons = penButtons; view.onPenButton = { penClick(it) }
@@ -595,7 +597,6 @@ class ReaderActivity : AppCompatActivity() {
                                 val limit = (paneWidthPx * (pdfLiveZoom - 1f) / 2f).coerceAtLeast(0f)
                                 pdfPanX = (pdfPanX + dx).coerceIn(-limit, limit)
                             }
-                            view.onPenDown = { if (FingerDrawing.penUsed(editorPrefs)) { fingerDrawing = false; android.widget.Toast.makeText(this@ReaderActivity, R.string.pen_detected_finger_writing_off, android.widget.Toast.LENGTH_LONG).show() } }
                             view.onShowControls = { chromeVisible = true }
                             view.onZoomChange = { pdfZoom = if (it <= 1f) zoomState.smallest else it }
                             view.setCropSelection(pendingCrop.split(",").mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 4 }?.let { android.graphics.RectF(it[0], it[1], it[2], it[3]) })
@@ -643,14 +644,18 @@ class ReaderActivity : AppCompatActivity() {
                                     (minOf(item.offset + item.size, layout.viewportEndOffset) - maxOf(item.offset, layout.viewportStartOffset)).coerceAtLeast(0)
                                 }?.index ?: listState.firstVisibleItemIndex
                             }
+                            var observedPage by remember(listState) { mutableIntStateOf(-1) }
                             LaunchedEffect(listState) {
-                                snapshotFlow { mostVisiblePage() }.collect { page = it }
+                                snapshotFlow { if (bookPreview.zoom > 0f) null else mostVisiblePage() }.collect { visible ->
+                                    if (visible != null && page != visible) { observedPage = visible; page = visible }
+                                }
                             }
                             LaunchedEffect(listState) {
                                 snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }.collect { pagesOnScreen = it }
                             }
                             LaunchedEffect(page) {
-                                if (!fastScrolling && page != mostVisiblePage()) listState.scrollToItem(page)
+                                if (!fastScrolling && page != observedPage && page != mostVisiblePage()) listState.scrollToItem(page)
+                                observedPage = -1
                             }
                             val density = androidx.compose.ui.platform.LocalDensity.current
                             // Zoom buttons (a pinch has already moved pdfLiveZoom): every page grows by the same ratio, so keep the
@@ -667,8 +672,8 @@ class ReaderActivity : AppCompatActivity() {
                             val paneWidthPx = with(density) { paneWidth.toPx() }
                             val fastScroll = remember { FastScrollState() }
                             pdfHandleHolder[0] = fastScroll
-                            // What the caches hold was rendered for one zoom, margin, crop and width: after a change it can never hit again.
-                            LaunchedEffect(pdfLiveZoom, pdfMargin, pdfContentFit, pdfFitWidth, cropRect, paneWidthPx) { PdfPageCache.sharp.clear() }
+                            // Render keys include the owner, page, pixel width and adjustments. Let the bounded
+                            // LRU retain recent widths for a return pinch rather than evicting the whole book.
                             // Preload: pages just beyond the screen (2 ahead, 1 behind) at the width their views will ask for, one at a time.
                             // A scroll, a pinch or the fast-scroll handle restarts it, which
                             // cancels the page in flight between pages; the 120 ms wait keeps it off while the list is moving.
@@ -702,30 +707,20 @@ class ReaderActivity : AppCompatActivity() {
                             }
                             Box(Modifier.fillMaxSize().fastScrollDrag(fastScroll, stylusDrags = tool == "Read", blocked = { tool != "Read" && penState.blocks(it) },
                                 take = if (tool == "Read") null else ({ penState.pinched = true; penState.takeFingers() }))) {
-                            LazyColumn(Modifier.fillMaxSize().documentPinch(gestures.pinch, { factor -> (pdfLiveZoom * factor).coerceIn(zoomState.smallest, PdfScrollZoom.LARGEST) / pdfLiveZoom },
-                                blocked = if (tool == "Read") null else penState::blocksNavigation,
-                                take = if (tool == "Read") null else ({ penState.pinched = true; penState.takeFingers() }),
-                                onPenCalledOff = { penState.displacedDown = true }) { factor, from, to ->
-                                // One relayout; the zoom is saved and the pages are rendered sharp at the new size.
-                                val next = pdfLiveZoom * factor
-                                val limit = (paneWidthPx * next - paneWidthPx) / 2f
-                                val centre = paneWidthPx / 2f
-                                pdfPanX = ((to.x - centre) - (from.x - centre - pdfPanX) * factor).coerceIn(-limit.coerceAtLeast(0f), limit.coerceAtLeast(0f))
-                                listState.zoomAround(factor, from.y, to.y)
-                                pdfLiveZoom = next; pdfZoom = next
-                            }.then(if (tool == "Read") Modifier else Modifier.penDocumentScroll(listState, penState, fingerDrawing, gestures.slide,
-                                onSideways = { dx ->
-                                    val limit = (paneWidthPx * (pdfLiveZoom - 1f) / 2f).coerceAtLeast(0f)
-                                    pdfPanX = (pdfPanX + dx).coerceIn(-limit, limit)
-                                    limit > 0f
-                                },
-                                onTurn = { forward -> page = (page + if (forward != pdfRtl) 1 else -1).coerceIn(0, session.pageCount - 1) }
-                            )), state = listState, userScrollEnabled = gestures.slide && tool == "Read") {
+                            fun centreAt(zoom: Float) = paneWidthPx * (1f - zoom) * .5f
+                            LazyColumn(Modifier.fillMaxSize().documentGestures(listState, bookPreview, penState,
+                                oneFinger = tool == "Read" || !fingerDrawing, slide = gestures.slide, pinch = gestures.pinch,
+                                writing = tool != "Read", stylusScroll = tool == "Read", held = { fastScroll.held },
+                                zoomRange = zoomState.smallest..PdfScrollZoom.LARGEST,
+                                zoom = { pdfLiveZoom }, left = { centreAt(pdfLiveZoom) + pdfPanX },
+                                bound = { x, at -> if (at <= 1f) centreAt(at) else x.coerceIn(2f * centreAt(at), 0f) },
+                                commit = { next, x -> pdfPanX = x - centreAt(next); pdfLiveZoom = next; pdfZoom = next }
+                            ), state = listState, userScrollEnabled = false) {
                                 items(session.pageCount) { index ->
-                                    var ratio by remember(session, index) { mutableFloatStateOf(.707f) }
+                                    var ratio by remember(session, index) { mutableFloatStateOf(session.knownAspect(index) ?: .707f) }
                                     // With Fit Width the page is trimmed to its content and scaled up to the width: the slot must be as tall as that.
-                                    var fitted by remember(session, index, pdfContentFit, pdfFitWidth) { mutableStateOf<android.graphics.RectF?>(null) }
-                                    LaunchedEffect(session, index, pdfContentFit, pdfFitWidth) {
+                                    var fitted by remember(session, index, pdfContentFit, pdfFitWidth, cropRect) { mutableStateOf(if (pdfContentFit && pdfFitWidth && cropRect == null) session.knownContentBounds(index) else null) }
+                                    LaunchedEffect(session, index, pdfContentFit, pdfFitWidth, cropRect) {
                                         ratio = withContext(Dispatchers.IO) { session.aspect(index) }
                                         fitted = if (pdfContentFit && pdfFitWidth && cropRect == null) {
                                             try { withContext(Dispatchers.IO) { session.contentBounds(index) } }
@@ -737,15 +732,14 @@ class ReaderActivity : AppCompatActivity() {
                                     val baseHeight = fitted?.let { box ->
                                         with(density) { fitWidthSlotHeight(paneWidth.toPx(), 24f + pdfMargin * density.density, ratio, box.width(), box.height()).toDp() }
                                     } ?: (paneWidth / ratio)
-                                    // A sideways drag on a zoomed page pans every page.
-                                    // A thin dashed line marks where one page ends: darker grey on a light page, lighter on a dark one (it lies over the page, so it follows the page theme, not the app theme).
-                                    val lastPage = index == session.pageCount - 1
-                                    PdfPage(index, Modifier.fillMaxWidth().height(baseHeight * pdfLiveZoom).drawWithContent {
-                                        drawContent()
-                                        if (!lastPage) drawLine(if (nightPages) androidx.compose.ui.graphics.Color(0xFFB0B0B0).copy(alpha = .45f) else androidx.compose.ui.graphics.Color(0xFF606060).copy(alpha = .5f), androidx.compose.ui.geometry.Offset(0f, size.height - .5.dp.toPx()),
-                                            androidx.compose.ui.geometry.Offset(size.width, size.height - .5.dp.toPx()), strokeWidth = 1.dp.toPx(),
-                                            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())))
-                                    }, with(density) { baseHeight.toPx() }) { _, x, _ -> pdfPanX = x }
+                                    val basePx = with(density) { baseHeight.toPx() }
+                                    // A normal uncropped page has an extra reader inset outside its source rectangle.
+                                    // In seamless mode the slots meet at the source edges. Respect custom crops.
+                                    val slotPx = if (seamlessReading && !pdfContentFit && cropRect == null)
+                                        pdfVisibleWidth(paneWidthPx, basePx, 24f + pdfMargin * density.density,
+                                            ratio, 1f, 1f, false, 1f) / ratio else basePx
+                                    PdfPage(index, Modifier.sheetSlot(bookPreview, slotPx, pdfLiveZoom)
+                                        .fillMaxWidth().height(with(density) { (slotPx * pdfLiveZoom).toDp() }), basePx) { _, x, _ -> pdfPanX = x }
                                 }
                             }
                             // Below the writing bar, which covers the top of the page, and above the status line.
@@ -1098,6 +1092,7 @@ class ReaderActivity : AppCompatActivity() {
                             while (!finished) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (pdf != null && event.changes.size > 1) break // never turn on the tail of a pinch
                                 if (list != null && inPage && change.pressed && event.changes.size == 1) {
                                     velocity.addPosition(change.uptimeMillis, change.position)
                                     val travel = change.position - down.position
@@ -1114,7 +1109,7 @@ class ReaderActivity : AppCompatActivity() {
                                     val dy = change.position.y - down.position.y
                                     val onPopup = selected != null && selectionBounds?.contains(down.position) == true
                                     val onPage = !onPopup && readerTab != "Contents" && down.position.y >= topChromeHeight && down.position.y <= size.height - bottomChromeHeight
-                                    if (gestures.slide && onPage && kotlin.math.abs(dx) > maxOf(48.dp.toPx(), size.width * .12f) && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.25f) {
+                                    if (!pdfList && gestures.slide && onPage && kotlin.math.abs(dx) > maxOf(48.dp.toPx(), size.width * .12f) && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.25f) {
                                         if (pdf != null) page = (page + if ((dx < 0f) != pdfRtl) 1 else -1).coerceIn(0, pdf!!.pageCount - 1)
                                         else if (dx < 0f) nav?.goForward(true) else nav?.goBackward(true)
                                         change.consume()
@@ -1571,7 +1566,7 @@ class ReaderActivity : AppCompatActivity() {
                     }
                     "Gestures" -> {
                         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                        ReaderGestureToggle(stringResource(R.string.editor_write_with_finger), fingerDrawing, pdf != null, tag = "Write with finger") { fingerDrawing = it }
+                        ReaderGestureToggle(stringResource(R.string.editor_write_with_finger), fingerDrawing, pdf != null, tag = "Write with finger") { fingerDrawing = it; FingerDrawing.choose(editorPrefs, it) }
                         ReaderGestureToggle(stringResource(R.string.editor_straight_highlighter), straightHighlighter, pdf != null, tag = "Straight highlighter") { straightHighlighter = it }
                         ReaderGestureToggle(stringResource(R.string.reader_hide_bar_writing), gestures.hideBarWhileWriting, pdf != null, tag = "Hide the bar while writing") {
                             gestures = gestures.copy(hideBarWhileWriting = it)
@@ -1580,6 +1575,9 @@ class ReaderActivity : AppCompatActivity() {
                         ReaderGestureToggle(stringResource(R.string.reader_gesture_click), gestures.clickLongPress, tag = "Click / Long Press") { gestures = gestures.copy(clickLongPress = it) }
                         ReaderGestureToggle(stringResource(R.string.reader_gesture_slide), gestures.slide, tag = "Slide / Drag the page") { gestures = gestures.copy(slide = it) }
                         ReaderGestureToggle(stringResource(R.string.reader_gesture_pinch), gestures.pinch, pdf != null, tag = "Pinch-to-zoom") { gestures = gestures.copy(pinch = it) }
+                        if (pdf != null && pdfScroll) ReaderGestureToggle(stringResource(R.string.editor_seamless), seamlessReading, tag = "Seamless reading") {
+                            editorPrefs.edit().putBoolean(SEAMLESS_READING, it).apply()
+                        }
                         ReaderGestureToggle(stringResource(R.string.reader_gesture_system_bars), gestures.systemBars, tag = "System Bar Gestures") { gestures = gestures.copy(systemBars = it) }
                         ReaderGestureToggle(stringResource(R.string.reader_gesture_bottom), gestures.bottom, tag = "Bottom Gestures") { gestures = gestures.copy(bottom = it) }
                         ReaderGestureToggle(stringResource(R.string.reader_gesture_sides), gestures.sides, tag = "Side Gestures") { gestures = gestures.copy(sides = it) }

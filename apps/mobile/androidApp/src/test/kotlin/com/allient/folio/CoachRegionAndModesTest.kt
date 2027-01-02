@@ -336,14 +336,14 @@ class CoachRegionAndModesTest {
         assertTrue(seenInput.contains("\"forceSolve\":true"))
     }
 
-    @Test fun checkProtocolRequiresVerificationBeforeErrorsAndParsesMatrixErrorWithRulerBox() {
+    @Test fun checkProtocolRequestsFactsAndStillReadsLegacyMatrixErrorWithRulerBox() {
         val checkPrompt = CoachProtocol.REGION_CHECK
-        val schemaJson = checkPrompt.substringAfter("返回 JSON：")
-        val verIdx = schemaJson.indexOf("\"verification\"")
-        val errIdx = schemaJson.indexOf("\"errors\":[")
-        assertTrue("REGION_CHECK schema must place verification before errors", verIdx > 0 && errIdx > verIdx)
         assertTrue(checkPrompt.contains("先独立验算"))
         assertTrue(checkPrompt.contains("禁止照抄学生写出的结果"))
+        assertTrue(checkPrompt.contains("\"evidence\""))
+        assertFalse(checkPrompt.contains("\"verification\""))
+        assertEquals(checkPrompt,CoachProtocol.regionSystem(InkAction.CHECK,forceSolve = true))
+        assertFalse(CoachProtocol.regionInput(InkAction.CHECK,null,true).contains("forceSolve"))
 
         val page = NotebookPage(
             id = "page",

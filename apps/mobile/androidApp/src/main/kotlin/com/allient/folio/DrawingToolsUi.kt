@@ -150,13 +150,17 @@ private fun ShapeCell(shape: ShapeKind, selected: Boolean, modifier: Modifier, o
 }
 
 @Composable
-internal fun ToolToggle(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun ToolToggle(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) =
+    ToolToggle(title, description, checked, Modifier, onChange)
+
+@Composable
+internal fun ToolToggle(title: String, description: String, checked: Boolean, switchModifier: Modifier, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontSize = 13.sp, color = ChromeInk)
             if (description.isNotBlank()) Text(description, fontSize = 11.sp, color = ChromeMuted)
         }
-        Switch(checked, onCheckedChange = onChange, modifier = Modifier.semantics { contentDescription = title })
+        Switch(checked, onCheckedChange = onChange, modifier = switchModifier.semantics { contentDescription = title })
     }
 }
 

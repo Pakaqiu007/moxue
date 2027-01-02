@@ -17,7 +17,7 @@ private val RICH_NULLABLE_KEYS = setOf(
     "labelPos", "color", "fill", "domain", "startAngle", "endAngle", "strokeWidth",
     "keyPoints", "xLabel", "yLabel",
 )
-private val STRICT_INT_KEYS = setOf("step", "id", "dependsOnStep", "ticks")
+private val STRICT_INT_KEYS = setOf("step", "id", "dependsOnStep", "ticks", "checkVersion", "evidenceId", "boxScale", "column", "columns")
 
 /** A duplicate field must not overwrite an earlier answer, refusal or review. */
 internal fun strictCoachObject(raw: String, envelope: Boolean = false, rich: Boolean = false): JsonObject {
@@ -68,6 +68,7 @@ internal fun strictCoachObject(raw: String, envelope: Boolean = false, rich: Boo
                 when {
                     envelope -> JsonPrimitive(token.toBigDecimal())
                     rich && parentKey !in STRICT_INT_KEYS -> JsonPrimitive(token.toBigDecimal())
+                    rich && token.matches(Regex("""-?\d+\.0+""")) -> JsonPrimitive(token.substringBefore('.').toInt())
                     else -> JsonPrimitive(token.toInt())
                 }
             }
@@ -96,8 +97,9 @@ internal object CoachWire {
 
     private fun message(msg: JsonObject): String {
         if (msg.text("role")?.let { it != "assistant" } == true) fail()
-        if (msg.value("refusal") != null) fail(InkError.REFUSED)
-        if (msg.value("function_call") != null || msg.value("tool_calls") != null) fail()
+        if (!msg.text("refusal").isNullOrBlank()) fail(InkError.REFUSED)
+        if (msg.value("function_call") != null ||
+            msg.value("tool_calls")?.let { !it.isJsonArray || it.asJsonArray.size() > 0 } == true) fail()
         val content = msg.value("content") ?: return ""
         return if (content.isJsonArray) content.asJsonArray.joinToString("") { part(it.asJsonObject) }
             else content.string()
@@ -114,17 +116,22 @@ internal object CoachWire {
         return message(item).also { if (response.text("output_text")?.let { t -> t != it } == true) fail() }
     }
 
-    fun read(reader: BufferedReader, responses: Boolean): String = try {
-        decode(reader,responses)
+    fun read(reader: BufferedReader, responses: Boolean, onFinish: ((String, Int) -> Unit)? = null): String =
+        readAction(reader,responses,null,onFinish)
+
+    fun readAction(reader: BufferedReader, responses: Boolean, action: InkAction?, onFinish: ((String, Int) -> Unit)? = null): String = try {
+        decode(reader,responses,action,onFinish)
     } catch (e: CoachFailure) { throw e }
     catch (e: com.google.gson.stream.MalformedJsonException) { fail() }
     catch (e: java.io.EOFException) { fail(InkError.INCOMPLETE) }
     catch (e: IOException) { throw e }
     catch (_: Exception) { fail() }
 
-    private fun decode(reader: BufferedReader, responses: Boolean): String {
+    private fun decode(reader: BufferedReader, responses: Boolean, action: InkAction?, onFinish: ((String, Int) -> Unit)?): String {
         var total = 0
         val result = StringBuilder()
+        fun interrupted(): String = action?.let { CoachFragments.recover(result.toString(),it) }
+            ?: fail(InkError.INCOMPLETE)
         fun append(text: String, snapshot: Boolean = false) {
             if (snapshot && result.isNotEmpty()) {
                 if (text != result.toString()) fail()
@@ -140,8 +147,18 @@ internal object CoachWire {
             return raw.trim().removePrefix("\uFEFF").trim()
         }
         var started = false
+        var textDone = false
+        var messageIndex: String? = null
+        fun sameOutput(event: JsonObject) {
+            val index=event.value("output_index")?.toString() ?: return
+            if (messageIndex != null && messageIndex != index) fail()
+            messageIndex=index
+        }
         while (true) {
-            val row = line() ?: fail(if (started) InkError.INCOMPLETE else InkError.NO_REPLY)
+            val row = try { line() } catch (e: IOException) {
+                if (result.isEmpty() || action == null) throw e
+                return interrupted()
+            } ?: if (started) return interrupted() else fail(InkError.NO_REPLY)
             if (row.isBlank() || row.startsWith(':') || row.startsWith("event:") ||
                 row.startsWith("id:") || row.startsWith("retry:")) continue
             val sse = row.startsWith("data:")
@@ -158,15 +175,54 @@ internal object CoachWire {
             if (data.isEmpty()) continue
             if (data == "[DONE]") {
                 if (responses) fail(InkError.INCOMPLETE)
+                onFinish?.invoke("done", result.length)
                 break
             }
             started = true
-            val event = strictCoachObject(data,envelope = true)
+            val event = try { strictCoachObject(data,envelope = true) }
+            catch (e: java.io.EOFException) {
+                if (!sse || result.isEmpty() || action == null) throw e
+                return interrupted()
+            }
             if (event.value("error") != null) fail(InkError.REFUSED)
             if (responses) {
                 if (!sse) { append(finalOutput(event)); break }
                 when (event.text("type")) {
-                    "response.output_text.delta" -> append(event.text("delta") ?: fail())
+                    "response.output_text.delta" -> {
+                        if (textDone) fail()
+                        sameOutput(event)
+                        append(event.text("delta") ?: fail())
+                    }
+                    "response.output_text.done" -> {
+                        sameOutput(event)
+                        append(event.text("text") ?: fail(),snapshot=true)
+                        textDone=true
+                    }
+                    "response.output_item.added","response.output_item.done" -> {
+                        val item=event.value("item")?.asJsonObject ?: fail()
+                        when (item.text("type")) {
+                            "reasoning" -> Unit
+                            "message" -> {
+                                sameOutput(event)
+                                val text=message(item)
+                                if (event.text("type") == "response.output_item.done") {
+                                    if (item.text("status")?.let { it != "completed" } == true) fail(InkError.INCOMPLETE)
+                                    append(text,snapshot=true)
+                                    textDone=true
+                                } else if (text.isNotEmpty()) fail()
+                            }
+                            else -> fail()
+                        }
+                    }
+                    "response.content_part.added","response.content_part.done" -> {
+                        val block=event.value("part")?.asJsonObject ?: fail()
+                        sameOutput(event)
+                        val text=part(block)
+                        if (event.text("type") == "response.content_part.done") {
+                            append(text,snapshot=true)
+                            textDone=true
+                        }
+                    }
                     "response.refusal.delta","response.refusal.done" -> fail(InkError.REFUSED)
                     "response.completed" -> {
                         val final = event.value("response")?.asJsonObject
@@ -176,8 +232,9 @@ internal object CoachWire {
                         }
                         break
                     }
-                    "response.incomplete","response.failed","error" -> fail(InkError.INCOMPLETE)
-                    "response.function_call_arguments.delta" -> fail()
+                    "response.incomplete" -> if (event.getAsJsonObject("response")?.getAsJsonObject("incomplete_details")?.text("reason") == "max_output_tokens") return interrupted() else fail(InkError.INCOMPLETE)
+                    "response.failed","error" -> fail(InkError.INCOMPLETE)
+                    "response.function_call_arguments.delta","response.function_call_arguments.done" -> fail()
                 }
             } else {
                 val choices = event.getAsJsonArray("choices")
@@ -189,11 +246,16 @@ internal object CoachWire {
                 if (chunk != null && full != null || !sse && full == null) fail()
                 if (chunk != null) append(message(chunk.asJsonObject))
                 if (full != null) append(message(full.asJsonObject),snapshot = true)
-                when (choice.text("finish_reason")) {
+                val finish = choice.text("finish_reason")
+                if (!finish.isNullOrEmpty()) onFinish?.invoke(when (finish) {
+                    "stop", "length", "content_filter", "insufficient_system_resource" -> finish
+                    else -> "other"
+                },result.length)
+                when (finish) {
                     "stop" -> break
-                    "length","insufficient_system_resource" -> fail(InkError.INCOMPLETE)
+                    "length","insufficient_system_resource" -> return interrupted()
                     "content_filter" -> fail(InkError.REFUSED)
-                    null,"" -> if (!sse) fail(InkError.INCOMPLETE)
+                    null,"" -> if (!sse) return interrupted()
                     else -> fail()
                 }
             }

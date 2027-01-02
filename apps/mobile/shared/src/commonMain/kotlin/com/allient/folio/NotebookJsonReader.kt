@@ -191,7 +191,18 @@ class NotebookJsonReader(private val fontFileUsable: (String) -> Boolean = { tru
         }.distinct()
     }
 
+    private fun JObject.gaps(limit: Double): List<PaperGap> {
+        val rows = optArray("gaps") ?: return emptyList()
+        if (rows.length !in 1..MAX_PAPER_GAPS) return emptyList()
+        return List(rows.length) { i ->
+            val pair = rows.optArray(i) ?: return emptyList()
+            PaperGap(pair.optDouble(0, -1.0), pair.optDouble(1, -1.0))
+        }.takeIf { it.validPaperGaps(limit) }.orEmpty()
+    }
+
     fun readPage(page: JObject, note: JObject): NotebookPage {
+        val gaps = if (note.optBoolean("infiniteCanvas", false)) emptyList() else page.gaps(MAX_PAPER_SCALE)
+        val scale = gaps.expandedHeight().toFloat()
         val layers = page.objects("layers").map { layer ->
             InkLayer(layer.id(), layer.optString("name", "Layer"), layer.optBoolean("visible", true), layer.optBoolean("locked", false))
         }.ifEmpty { listOf(InkLayer(id = "ink", name = "Layer 1")) }
@@ -215,17 +226,17 @@ class NotebookJsonReader(private val fontFileUsable: (String) -> Boolean = { tru
                 text.optBoolean("underline", false), text.optString("alignment", "Start"), text.number("lineSpacing", 1f, .6f, 2.5f),
                 text.optString("kind", "plain"), text.optString("target", ""), text.number("boxWidth", .32f, .08f, 1f),
                 text.number("rotation", 0f, -360f, 360f), text.optBoolean("flipX", false), text.optBoolean("flipY", false), text.number("z", 3f, -1e6f, 1e6f),
-                fontFiles(text), text.optInt("fill", 0))
+                fontFiles(text), text.optInt("fill", 0), text.number("cardScale", 1f, .0001f, 1f))
         }
         val images = page.objects("images").map { image ->
             InkImage(image.id(), image.optString("path", ""), image.coordinate("x", note, .1f), image.coordinate("y", note, .1f),
-                image.number("width", .6f, .001f, 1f), image.number("height", .4f, .001f, 1f), image.layer(),
-                image.number("rotation", 0f, -360f, 360f), image.optBoolean("flipX", false), image.optBoolean("flipY", false), image.number("z", 0f, -1e6f, 1e6f))
+                image.number("width", .6f, .001f, 1f), image.number("height", .4f, .001f / scale, 1f), image.layer(),
+                image.number("rotation", 0f, -360f, 360f), image.optBoolean("flipX", false), image.optBoolean("flipY", false), image.number("z", 0f, -1e6f, 1e6f), image.gaps(4096.0))
         }
         val blocks = page.objects("blocks").map { block ->
             fun fractions(key: String) = block.optArray(key)?.let { a -> (0 until a.length).map { a.optDouble(it, 0.0).toFloat().coerceIn(.001f, 1f) } }.orEmpty()
             InkBlock(block.id(), block.optString("kind", InkBlock.Table), block.coordinate("x", note, .2f), block.coordinate("y", note, .2f),
-                block.number("width", .5f, .01f, 4f), block.number("height", .3f, .01f, 4f), block.layer(), block.optInt("fill", 0),
+                block.number("width", .5f, .01f, 4f), block.number("height", .3f, .01f / scale, 4f), block.layer(), block.optInt("fill", 0),
                 block.optString("text", ""), block.number("textSize", 16f, 6f, 96f), fractions("rows"), fractions("columns"),
                 block.optBoolean("headerRow", true), block.optBoolean("headerColumn", true), block.number("borderWidth", 3f, 0f, 16f),
                 block.optInt("borderColor", 0xFF8E8E93.toInt()), block.optInt("headerFill", 0xFFC0C0C3.toInt()),
@@ -235,7 +246,7 @@ class NotebookJsonReader(private val fontFileUsable: (String) -> Boolean = { tru
         val referencedLayers = (strokes.map { it.layerId } + texts.map { it.layerId } + images.map { it.layerId } + blocks.map { it.layerId }).distinct()
         val recoveredLayers = referencedLayers.filter { id -> layers.none { it.id == id } }.map { InkLayer(id = it, name = "Recovered layer") }
         return NotebookPage(page.id(), strokes, page.optString("template", "blank"), layers + recoveredLayers, texts, images, page.optString("outline", ""), blocks,
-            PagePaper.stored(page.optString("paperColor", "")))
+            PagePaper.stored(page.optString("paperColor", "")), gaps)
     }
 
     /** [pages], when given, were already read one by one; otherwise they come from the note's "pages". */

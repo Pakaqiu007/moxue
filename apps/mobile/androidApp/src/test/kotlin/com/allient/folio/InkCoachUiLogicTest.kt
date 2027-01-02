@@ -436,5 +436,128 @@ class InkCoachUiLogicTest {
         assertEquals("左边的常数项怎样消去？", paperOverlay.hintAt(1))
         assertEquals("2x + 3 − □ = 11 − □", paperOverlay.hintAt(3))
         assertEquals(paperOverlay.hintAt(3), paperOverlay.hintAt(4))
+        assertEquals("观察", paperOverlay.hintStageAt(1))
+        assertEquals("选方法", paperOverlay.hintStageAt(2))
+        assertEquals("试填一步", paperOverlay.hintStageAt(3))
+    }
+
+    @Test fun adaptiveScaleOverlapGroupsAndExtraObstaclesAvoidance() {
+        // Compact math handwriting yields smaller scale than spacious handwriting, bounded safely.
+        val compactScale = computeAdaptiveTextScale(listOf(30f, 34f, 32f), emptyList(), cueCount = 1)
+        val largeScale = computeAdaptiveTextScale(listOf(110f, 120f), emptyList(), cueCount = 1)
+        assertTrue("Compact writing scale $compactScale must be smaller than large writing scale $largeScale", compactScale < largeScale)
+        assertTrue(compactScale in 0.76f..0.86f)
+        assertTrue(largeScale in 0.95f..1.00f)
+
+        // Co-located CHECK errors are grouped for badge staggering and stepper disambiguation.
+        val box1 = ScreenRect(120f, 240f, 360f, 290f)
+        val box2 = ScreenRect(130f, 248f, 350f, 292f)
+        val box3 = ScreenRect(120f, 520f, 360f, 570f)
+        val cues = listOf(
+            PaperCue(1, InkMark.UNDERLINE, InkSpan.WHOLE, "错1", emptyList(), "①", PaperTone.FIRST_ERROR, 0),
+            PaperCue(2, InkMark.UNDERLINE, InkSpan.WHOLE, "错2", emptyList(), "②", PaperTone.ERROR, 1),
+            PaperCue(3, InkMark.BRACKET, InkSpan.WHOLE, "↳ 沿用第 1 步", emptyList(), "↳1", PaperTone.CONSEQUENCE, 2, dependsOnStep = 1),
+        )
+        val groups = computeOverlapGroups(cues, mapOf(1 to box1, 2 to box2, 3 to box3))
+        assertEquals(listOf(1, 2), groups[1])
+        assertEquals(listOf(1, 2), groups[2])
+        assertEquals(listOf(3), groups[3])
+
+        // Extra obstacles (neighboring ink / cached PDF bands) steer bubble away from right side to clean left/below space.
+        val target = ScreenRect(220f, 260f, 350f, 300f)
+        val rightPdfBand = ScreenRect(360f, 230f, 580f, 340f)
+        val res = layoutPaperAnnotations(
+            specs = listOf(PaperAnnotationSpec(1, target, target, InkMark.UNDERLINE, InkSpan.WHOLE, 170f, 56f, 40f, 24f, 0)),
+            allVisibleSteps = listOf(target),
+            textObstacles = emptyList(),
+            reservedChrome = chrome,
+            visiblePane = pane,
+            gap = 14f,
+            inkClearance = 8f,
+            extraObstacles = listOf(rightPdfBand),
+        )
+        assertEquals(1, res.placed.size)
+        assertFalse("Bubble must avoid extra PDF/ink obstacle on right", res.placed.single().noteRect.intersects(rightPdfBand))
+    }
+
+    @Test fun checkVerdictPassGuardAndComplexMathDetection() {
+        val v1 = InkVersion(InkQuestion("n", "p", "q"), 1)
+        val v2 = InkVersion(InkQuestion("n", "p", "q"), 2)
+        val area = InkRect(0.05f, 0.05f, 0.90f, 0.80f)
+        val page = NotebookPage(id = "p", texts = listOf(InkText(text = "计算 2+3", x = 0.1f, y = 0.1f, boxWidth = 0.5f)))
+        val sheet = inkSheet(v1, page, area, 1.4f)
+
+        // 1. Minimal verified pass -> canShowPass true ONLY on v1, immediately false on v2 (after edit!)
+        val verifiedJson = """{"checkVersion":2,"status":"verified","coverage":"complete","stem":"计算 2+3","evidence":[{"id":1,"kind":"final","target":"算式结果","box":[0.2,0.4,0.8,0.6],"observed":"5","expected":"5","rule":"2+3=5","result":"match"}],"errors":[],"summary":"算式与结果相符。","problemType":"加法","mistakeTags":[]}"""
+        val verified = (CoachProtocol.regionReport(verifiedJson, sheet, InkAction.CHECK) as CoachReading.Clear).value
+        assertEquals(InkCheckState.VERIFIED, verified.checkState)
+        assertTrue(verified.canShowPass(v1))
+        assertEquals("passed", verified.practiceStatus(v1))
+        assertFalse("Editing (v2) must immediately revoke green pass", verified.canShowPass(v2))
+        assertNull("Editing (v2) must revoke AI practice pass writeback", verified.practiceStatus(v2))
+
+        // 2. Unanswered -> never pass, never archive, never writeback
+        val unansweredJson = """{"checkVersion":2,"status":"unanswered","errors":[],"summary":"还没看到作答"}"""
+        val unanswered = (CoachProtocol.regionReport(unansweredJson, sheet, InkAction.CHECK) as CoachReading.Clear).value
+        assertEquals(InkCheckState.UNANSWERED, unanswered.checkState)
+        assertFalse(unanswered.canShowPass(v1))
+        assertFalse(unanswered.canArchive(v1))
+        assertNull(unanswered.practiceStatus(v1))
+
+        // 3. Bare empty errors -> INSUFFICIENT, never green pass
+        val insufficient = (CoachProtocol.regionReport("""{"errors":[]}""", sheet, InkAction.CHECK) as CoachReading.Clear).value
+        assertEquals(InkCheckState.INSUFFICIENT, insufficient.checkState)
+        assertFalse(insufficient.canShowPass(v1))
+        assertNull(insufficient.practiceStatus(v1))
+
+        // 4. Complex math solution detection
+        val simpleSol = InkSolution("求解", listOf(InkSolutionStep("移项", "2x = 8")), "x = 4")
+        val matrixSol = InkSolution("行变换", listOf(InkSolutionStep("消元", """\begin{bmatrix}1&2\\0&1\end{bmatrix}""")), "r(A) = 2")
+        assertFalse(simpleSol.hasComplexMath())
+        assertTrue(matrixSol.hasComplexMath())
+    }
+
+    @Test fun ultraNarrowIntervalNeverThrowsOrClipsEdgeContent() {
+        // 1. Compact height below 2 * 18f (e.g. 10f, 22f, 36f) & ultra-narrow width below 16f (e.g. 12f) must NEVER throw coerceIn!
+        val narrowPane = ScreenRect(0f, 0f, 110f, 220f)
+        val target = ScreenRect(12f, 60f, 52f, 82f)
+        val tinySpec = PaperAnnotationSpec(
+            step = 1,
+            fullStepRect = target,
+            targetSubRect = target,
+            mark = InkMark.UNDERLINE,
+            span = InkSpan.WHOLE,
+            fullWidth = 180f, // Wider than narrowPane -> MUST NOT clip!
+            fullHeight = 36f,
+            compactWidth = 12f,
+            compactHeight = 10f,
+            priority = 0,
+            allowCompact = true,
+        )
+        val resCompact = layoutPaperAnnotations(
+            specs = listOf(tinySpec),
+            allVisibleSteps = listOf(target),
+            textObstacles = emptyList(),
+            reservedChrome = emptyList(),
+            visiblePane = narrowPane,
+            gap = 10f,
+            inkClearance = 4f,
+        )
+        assertEquals(1, resCompact.placed.size)
+        assertTrue("Full card wider than pane must degrade to compact rather than clipping", resCompact.placed.single().compact)
+        assertTrue("Placed compact badge must remain strictly inside pane", resCompact.placed.single().noteRect.inside(narrowPane))
+
+        // 2. When allowCompact = false and full card exceeds narrowPane, MUST route to overflowSteps instead of clipping edge content!
+        val resOverflow = layoutPaperAnnotations(
+            specs = listOf(tinySpec.copy(allowCompact = false)),
+            allVisibleSteps = listOf(target),
+            textObstacles = emptyList(),
+            reservedChrome = emptyList(),
+            visiblePane = narrowPane,
+            gap = 10f,
+            inkClearance = 4f,
+        )
+        assertTrue(resOverflow.placed.isEmpty())
+        assertEquals(listOf(1), resOverflow.overflowSteps)
     }
 }

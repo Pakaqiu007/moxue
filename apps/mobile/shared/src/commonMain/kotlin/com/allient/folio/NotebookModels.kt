@@ -72,6 +72,8 @@ data class InkText(
     val fontFiles: List<String> = emptyList(),
     /** The background of a link, file or recording card; 0 = white. JSON `fill`, written only when set; see [CardColours]. */
     val fill: Int = 0,
+    /** Keep the physical height of an existing card when the sheet grows. */
+    val cardScale: Float = 1f,
 )
 
 data class InkImage(
@@ -87,6 +89,8 @@ data class InkImage(
     val flipY: Boolean = false,
     /** Stacking order within the layer; see PageOrder. */
     val z: Float = 0f,
+    /** Empty strips in the source picture, before any flip or rotation. */
+    val gaps: List<PaperGap> = emptyList(),
 )
 
 /**
@@ -149,7 +153,10 @@ data class NotebookPage(
     val blocks: List<InkBlock> = emptyList(),
     /** "beige", "dark" or a "#RRGGBB" ([com.allient.folio.PagePaper]); empty is white, and so is anything else. Written only when set. */
     val paperColor: String = "",
-)
+    val gaps: List<PaperGap> = emptyList(),
+) {
+    val heightScale: Float = gaps.expandedHeight().toFloat()
+}
 
 data class Notebook(
     val id: String = newId(),

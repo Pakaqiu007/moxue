@@ -19,16 +19,17 @@ import java.util.concurrent.LinkedBlockingQueue
 class ReaderPalmRejectionTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun firstPenTouchTurnsFingerWritingOffOnlyOnce() {
+    @Test fun newInstallNavigatesAndExistingFingerWritingIsPreserved() {
         val name = "finger-drawing-${UUID.randomUUID()}"
         val preferences = instrumentation.targetContext.getSharedPreferences(name, Context.MODE_PRIVATE)
         try {
-            assertTrue(FingerDrawing.read(preferences))
-            assertTrue(FingerDrawing.penUsed(preferences))
             assertFalse(FingerDrawing.read(preferences))
-            // Turned back on by the person: later pen touches leave it on.
+            assertFalse(preferences.contains(FingerDrawing.KEY))
             preferences.edit().putBoolean(FingerDrawing.KEY, true).commit()
-            assertFalse(FingerDrawing.penUsed(preferences))
+            assertTrue(FingerDrawing.read(preferences))
+            FingerDrawing.choose(preferences, false)
+            assertFalse(FingerDrawing.read(preferences))
+            FingerDrawing.choose(preferences, true)
             assertTrue(FingerDrawing.read(preferences))
         } finally { instrumentation.targetContext.deleteSharedPreferences(name) }
     }

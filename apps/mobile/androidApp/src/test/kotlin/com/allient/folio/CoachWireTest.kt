@@ -48,6 +48,19 @@ class CoachWireTest {
         reject(full+full,InkError.BAD_ENVELOPE)
         reject(full.replace("{}", "x".repeat(32001)),InkError.INCOMPLETE)
     }
+    @Test fun emptyToolMetadataIsNotACallAndDoneEventsMustAgree() {
+        assertEquals("{}",read(full.replace("\"role\"","\"tool_calls\":[],\"refusal\":\"\",\"role\"")))
+        val start="""data: {"type":"response.output_text.delta","output_index":1,"delta":"{}"}"""+"\n"
+        val end="""data: {"type":"response.completed"}"""
+        fun stream(event: String) = start+"data: "+event+"\n"+end
+        assertEquals("{}",read(stream("""{"type":"response.output_text.done","text":"{}"}"""),true))
+        for (event in listOf(
+            """{"type":"response.output_text.done","text":"[]"}""",
+            """{"type":"response.output_text.delta","output_index":2,"delta":"x"}""",
+            """{"type":"response.output_item.added","item":{"type":"function_call"}}""",
+            """{"type":"response.output_item.done","item":{"type":"message","content":"[]"}}"""
+        )) reject(stream(event),InkError.BAD_ENVELOPE,true)
+    }
     @Test fun examplesUseOnlyActualNumbersIncludingGaps() {
         for (system in listOf(CoachProtocol.HINT,CoachProtocol.CHECK)) {
             val one = CoachProtocol.instruction(system,listOf(7))

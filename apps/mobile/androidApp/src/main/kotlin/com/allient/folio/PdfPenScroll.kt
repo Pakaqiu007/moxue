@@ -5,7 +5,8 @@ import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.scrollBy
+import android.view.ViewConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -15,13 +16,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 /** A page view whose finger gesture the list around it can end. */
 internal interface PenPage { fun cancelFingerGesture() }
@@ -42,6 +40,8 @@ internal class DocumentPenState {
     var scrolled = false
     /** The current finger gesture became a pinch, or is dragging the fast-scroll handle. */
     var pinched = false
+    /** Also covers a new page receiving its own ACTION_DOWN from a split pointer stream. */
+    var navigating = false
     /** The pen's touch-down was mapped through a pinch preview: the page starts the stroke at its next position. */
     var displacedDown = false
     /**
@@ -58,105 +58,159 @@ internal class DocumentPenState {
 }
 
 /**
- * Scrolling a continuous document while a pen or the eraser is picked, when the list's own scrolling is off: one finger
- * scrolls with "Write with finger" off, two fingers with it on. A pen, or a hand near it, never scrolls. Two fingers are
- * taken from the pages below, so the stroke the first one started is cancelled and never saved. [onSideways] pans a
- * zoomed book and returns false when there is nothing to pan, and then a sideways swipe turns the page ([onTurn]).
+ * A single owner for list drag, pan, pinch and fling. Keep the native input stream alive in
+ * writing tools: consuming a finger would also consume a pen that lands beside it later.
+ * In reading mode the native view keeps taps, handles and long-press selection until drag slop.
  */
-internal fun Modifier.penDocumentScroll(
-    list: LazyListState, pen: DocumentPenState, fingerDrawing: Boolean, enabled: Boolean,
-    onSideways: (Float) -> Boolean, onTurn: (forward: Boolean) -> Unit = {},
-    /** Moves the pages by a finger's drag (positive: toward later pages). */
-    scroll: (Float) -> Unit = { list.dispatchRawDelta(it) },
-    /** A drag ended; true when it was used up (a pull past the end), so there is no fling. */
-    onEnd: () -> Boolean = { false },
-    /** Also take a single scrolling finger from its page, so lifting it is not read as a tap there. */
-    takeOne: Boolean = false,
-    panSingle: Boolean = false,
+internal fun Modifier.documentGestures(
+    list: LazyListState, preview: DocumentPreview, pen: DocumentPenState,
+    oneFinger: Boolean, slide: Boolean, pinch: Boolean, writing: Boolean,
+    zoomRange: ClosedFloatingPointRange<Float>,
+    zoom: () -> Float, left: () -> Float, bound: (Float, Float) -> Float,
+    commit: (Float, Float) -> Unit,
+    held: () -> Boolean = { false }, scroll: (Float) -> Unit = { list.dispatchRawDelta(it) },
+    finishPull: (commit: Boolean) -> Boolean = { false },
+    stylusScroll: Boolean = false,
 ): Modifier = composed {
-    val currentSideways by rememberUpdatedState(onSideways)
-    val currentTurn by rememberUpdatedState(onTurn)
-    val currentScroll by rememberUpdatedState(scroll)
-    val currentEnd by rememberUpdatedState(onEnd)
-    pointerInput(list, pen, fingerDrawing, enabled, takeOne, panSingle) {
-    val decay = splineBasedDecay<Float>(this)
-    coroutineScope {
-        var fling: Job? = null
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            fling?.cancel()
-            pen.scrolled = false
-            pen.pinched = false
-            pen.grabbed = false
-            pen.displacedDown = false
-            if (down.type != PointerType.Touch || pen.blocksNavigation(down.uptimeMillis)) return@awaitEachGesture
-            val needed = if (fingerDrawing) 2 else 1
-            val velocity = VelocityTracker()
-            var travel = Offset.Zero
-            var most = 1
-            var scrolling = false
-            var turned = false
-            var moved = false
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                // A pen arriving or coming near, a pinch, or the fast-scroll handle (which consumes) ends the scroll.
-                if (pen.blocksNavigation(event.changes.first().uptimeMillis) || pen.pinched || event.changes.any { it.type == PointerType.Stylus || it.type == PointerType.Eraser || it.isConsumed }) {
-                    scrolling = false
-                    break
-                }
-                val fingers = event.changes.filter { it.pressed && it.previousPressed }
-                most = maxOf(most, event.changes.count { it.pressed })
-                if (fingers.size >= needed && !(pen.grabbed && most == 1)) {
-                    val prevTravel = travel
-                    val move = fingers.fold(Offset.Zero) { sum, change -> sum + change.positionChange() } / fingers.size.toFloat()
-                    travel += move
-                    if (fingers.size == 1) {
-                        val single = fingers[0]
-                        val prevPos = single.previousPosition
-                        for (hist in single.historical) {
-                            velocity.addPosition(hist.uptimeMillis, prevTravel + (hist.position - prevPos))
+    val readZoom by rememberUpdatedState(zoom)
+    val readLeft by rememberUpdatedState(left)
+    val clamp by rememberUpdatedState(bound)
+    val heldByControl by rememberUpdatedState(held)
+    val save by rememberUpdatedState(commit)
+    val range by rememberUpdatedState(zoomRange)
+    val pull by rememberUpdatedState(scroll)
+    val endPull by rememberUpdatedState(finishPull)
+    val config = ViewConfiguration.get(LocalContext.current)
+    pointerInput(list, preview, pen, oneFinger, slide, pinch, writing, stylusScroll) {
+        val decay = splineBasedDecay<Float>(this)
+        coroutineScope {
+            var fling: Job? = null
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                fling?.cancel()
+                endPull(false)
+                pen.scrolled = false
+                pen.grabbed = false
+                pen.displacedDown = false
+                pen.pinched = false
+                pen.navigating = false
+                val penDrag = stylusScroll && (down.type == PointerType.Stylus || down.type == PointerType.Eraser)
+                if (down.isConsumed || heldByControl() || (!penDrag && down.type != PointerType.Touch) ||
+                    (writing && pen.blocksNavigation(down.uptimeMillis))) return@awaitEachGesture
+                val origin = readLeft()
+                val startedOnPaper = down.position.x in origin..(origin + size.width * readZoom())
+                val intent = ScrollIntent(viewConfiguration.touchSlop)
+                val span = PinchSpan()
+                val velocity = VelocityTracker()
+                val tail = ScrollTail().apply { start(down.uptimeMillis, down.position.y) }
+                var lastMove = down.uptimeMillis
+                var centre = down.position
+                var count = 1
+                var finished = false
+                var moving = false
+                var canFling = false
+                var pairVelocity = 0f
+                velocity.addPosition(lastMove, centre)
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val time = event.changes.first().uptimeMillis
+                        val hasPen = event.changes.any { it.type == PointerType.Stylus || it.type == PointerType.Eraser }
+                        if (heldByControl() || pen.pinched || event.changes.any { it.isConsumed } ||
+                            (!penDrag && hasPen) || (writing && pen.blocksNavigation(time))) {
+                            if (hasPen && preview.scaling) pen.displacedDown = true
+                            break
                         }
-                    }
-                    velocity.addPosition(fingers[0].uptimeMillis, travel)
-                    if (!scrolling && travel.getDistance() > viewConfiguration.touchSlop) { scrolling = true; pen.scrolled = true }
-                    if (scrolling && enabled) {
-                        // Taken first: the page must not see the scroll as its own gesture.
-                        if (takeOne || most >= 2) pen.takeFingers()
-                        moved = true
-                        if (move.y != 0f) currentScroll(-move.y)
-                        // The notebook can pan all visible sheets horizontally on single-finger drag when zoomed or in free-pan;
-                        // skip calling onSideways(0f) on pure vertical drag so it never triggers redundant viewport bumps.
-                        val allowSideways = most >= 2 || takeOne
-                        val pannedSideways = if (allowSideways && move.x != 0f) currentSideways(move.x) else false
-                        if ((most >= 2 || (panSingle && takeOne)) && !pannedSideways && !turned &&
-                            abs(travel.x) >= maxOf(48.dp.toPx(), size.width * .12f) && abs(travel.x) > abs(travel.y) * 1.25f &&
-                            !currentSideways(0f)) {
-                            turned = true
-                            currentTurn(travel.x < 0f)
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                            if (!writing && (moving || intent.multi)) event.changes.forEach { it.consume() }
+                            preview.finish(list, save)
+                            val pulled = endPull(startedOnPaper && moving && intent.canPull())
+                            finished = true
+                            if (moving && (canFling || pairVelocity != 0f) && slide && !pulled) {
+                                val vy = if (canFling) tail.speed(velocity.calculateVelocity().y, viewConfiguration.touchSlop) else pairVelocity
+                                val speed = releaseSpeed(-vy, lastMove, time,
+                                    config.scaledMinimumFlingVelocity.toFloat(), config.scaledMaximumFlingVelocity.toFloat())
+                                if (speed != 0f) fling = this@coroutineScope.launch {
+                                    list.scroll {
+                                        var previous = 0f
+                                        AnimationState(0f, speed).animateDecay(decay) {
+                                            val step = value - previous
+                                            previous = value
+                                            if ((writing && pen.blocksNavigation(android.os.SystemClock.uptimeMillis())) ||
+                                                kotlin.math.abs(scrollBy(step) - step) > .5f) cancelAnimation()
+                                        }
+                                    }
+                                }
+                            }
+                            break
                         }
-                    }
-                }
-                // Two fingers are a scroll, so the pages drop them; a single finger stays with its page.
-                if (most >= 2 && (scrolling || event.changes.any { !it.pressed })) pen.takeFingers()
-                if (event.changes.none { it.pressed }) break
-            }
-            val used = moved && currentEnd()
-            if (scrolling && enabled && !used) {
-                val speed = -velocity.calculateVelocity().y
-                if (speed.isFinite() && abs(speed) > 60f) {
-                    fling = this@coroutineScope.launch {
-                        list.scroll {
-                            var last = 0f
-                            AnimationState(0f, speed).animateDecay(decay) {
-                                val step = value - last
-                                last = value
-                                if (abs(scrollBy(step) - step) > .5f) cancelAnimation()
+                        val now = pressed.fold(Offset.Zero) { sum, change -> sum + change.position } / pressed.size.toFloat()
+                        val distance = if (pressed.size == 2) (pressed[0].position - pressed[1].position).getDistance() else 0f
+                        if (pressed.size != count) {
+                            // No delta between different pointer sets. In particular, lifting pointer 0 does
+                            // not move the document by half the span or let the remaining finger add a page.
+                            pairVelocity = if (count == 2 && pressed.size == 1 && canFling && !preview.scaling)
+                                velocity.calculateVelocity().y else 0f
+                            count = pressed.size
+                            centre = now
+                            if (count >= 2) {
+                                intent.joined()
+                                pen.navigating = true
+                                endPull(false)
+                                span.reset(distance, preview.zoom.takeIf { it > 0f } ?: readZoom())
+                                if (writing) pen.takeFingers() else event.changes.forEach { it.consume() }
+                            } else if (!writing) event.changes.forEach { it.consume() }
+                            velocity.resetTracking()
+                            tail.start(time, now.y)
+                            velocity.addPosition(time, now)
+                            canFling = false
+                            continue
+                        }
+                        if (count > 2 || (count == 1 && !intent.multi && (!oneFinger || pen.grabbed))) continue
+                        val delta = now - centre
+                        val previous = centre
+                        centre = now
+                        val target = if (count == 2 && pinch) span.zoom(distance, viewConfiguration.touchSlop,
+                            range.start, range.endInclusive) else null
+                        if (count == 1) {
+                            for (hist in pressed[0].historical) {
+                                velocity.addPosition(hist.uptimeMillis, hist.position)
+                                tail.sample(hist.uptimeMillis, hist.position.y)
                             }
                         }
+                        tail.sample(time, now.y)
+                        velocity.addPosition(time, now)
+                        val drag = intent.drag(delta.x, delta.y)
+                        if (!moving && target == null && !(drag && slide)) continue
+                        moving = true
+                        pen.scrolled = true
+                        pen.navigating = true
+                        if (writing) pen.takeFingers() else event.changes.forEach { it.consume() }
+                        val committed = readZoom()
+                        val live = preview.zoom.takeIf { it > 0f } ?: committed
+                        if (preview.scaling || target != null || (slide && delta.x != 0f)) {
+                            preview.move(list, committed, readLeft(), target ?: live, previous,
+                                if (slide) now else previous, clamp)
+                        }
+                        if (preview.scaling && count > 1) canFling = false
+                        else if (slide && delta.y != 0f) {
+                            if (!preview.scaling) {
+                                if (startedOnPaper && (intent.canPull() || (!intent.multi && delta.y > 0f))) pull(-delta.y)
+                                else list.dispatchRawDelta(-delta.y)
+                            }
+                            lastMove = time
+                            canFling = true
+                        }
+                    }
+                } finally {
+                    pen.navigating = false
+                    if (!finished) {
+                        preview.finish(list, null)
+                        endPull(false)
                     }
                 }
             }
         }
     }
-}
 }

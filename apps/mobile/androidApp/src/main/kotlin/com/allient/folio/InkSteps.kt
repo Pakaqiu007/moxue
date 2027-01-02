@@ -15,7 +15,7 @@ internal data class InkViewport(val x: Float, val y: Float, val width: Float, va
 }
 
 internal fun CanvasHintOverlay.project(current: InkVersion, viewport: InkViewport) =
-    if (box.version == current) viewport.project(box.bounds) else null
+    if (box.version == current && !box.regionOnly) viewport.project(box.bounds) else null
 
 private fun InkRect.union(b: InkRect) = InkRect(min(left,b.left), min(top,b.top), max(right,b.right), max(bottom,b.bottom))
 internal fun InkRect.clip(b: InkRect): InkRect? {
@@ -126,6 +126,19 @@ internal data class InkSheet(
 
         if (matched.isEmpty()) return InkStepBox(version, step, exact, emptyList(), step)
 
+        // Padding is for missed tips and dots. It must never merge the next line into
+        // a correction or report stroke ids from a line we did not actually mark.
+        val ids = matched.mapTo(hashSetOf()) { it.first.id }
+        val rows = steps.filter { line -> line.strokeIds.any { it in ids } }
+        if (rows.size > 1) {
+            val nearest = rows.minBy { abs(it.bounds.centerY - exact.centerY) }
+            val sameLine = rows.filter { line ->
+                val a = line.bounds
+                val b = nearest.bounds
+                min(a.bottom,b.bottom) - max(a.top,b.top) >= min(a.height,b.height) * .35f
+            }.flatMapTo(hashSetOf()) { it.strokeIds }
+            matched.removeAll { it.first.id !in sameLine }
+        }
         val union = matched.map { it.second }.reduce { a, b -> a.union(b) }
         val maxW = max(exact.width * 1.6f, area.width * 0.14f)
         val maxH = max(exact.height * 1.6f, area.height * 0.09f)
@@ -202,6 +215,7 @@ private fun computeRegionDigest(
 
     mixStr(page.paperColor)
     mixStr(page.template)
+    for (gap in page.gaps) { mix(gap.row.toBits()); mix(gap.amount.toBits()) }
     var hasAny = strokes.isNotEmpty()
 
     for (s in strokes) {
@@ -218,11 +232,13 @@ private fun computeRegionDigest(
         if (t.layerId !in visibleLayers || !textBoundsIntersects(t, area)) continue
         hasAny = true
         mixStr(t.id); mixStr(t.text); mixF(t.x); mixF(t.y); mixF(t.size); mix(t.color.toLong())
+        mixF(t.boxWidth); mixF(t.rotation); mixF(t.cardScale); mixStr(t.alignment)
     }
     for (img in page.images) {
         if (img.layerId !in visibleLayers || !intersectsArea(img.x, img.y, img.width, img.height, area)) continue
         hasAny = true
         mixStr(img.id); mixStr(img.path); mixF(img.x); mixF(img.y); mixF(img.width); mixF(img.height); mixF(img.rotation)
+        for (gap in img.gaps) { mix(gap.row.toBits()); mix(gap.amount.toBits()) }
     }
     for (blk in page.blocks) {
         if (blk.layerId !in visibleLayers || !intersectsArea(blk.x, blk.y, blk.width, blk.height, area)) continue

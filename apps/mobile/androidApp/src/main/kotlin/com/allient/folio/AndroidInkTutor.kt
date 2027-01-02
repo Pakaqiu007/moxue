@@ -236,7 +236,7 @@ private fun InkSheet.inkBitmap(steps: List<InkStepBox>, numbered: Boolean): Bitm
     return bitmap
 }
 
-internal fun inkTutor(context: Context, limit: Int, transport: CoachTransport = teacherTransport(context)): InkTutorSession {
+internal fun inkTutor(context: Context, limit: Int?, transport: CoachTransport = teacherTransport(context)): InkTutorSession {
     val app = context.applicationContext
     return InkTutorSession(
         limit = limit,
@@ -283,6 +283,7 @@ internal fun teacherTransport(context: Context): CoachTransport {
 internal class RemoteCoachTransport(
     private val resolve: suspend (image: Boolean) -> RemoteTeacher,
 ) : CoachTransport {
+    override val supportsParameterRetry: Boolean get() = true
     override suspend fun complete(system: String, input: String, jpeg: String?) =
         streamCoach(resolve(jpeg != null),system,input,jpeg)
 

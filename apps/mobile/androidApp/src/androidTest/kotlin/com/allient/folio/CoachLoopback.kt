@@ -20,6 +20,7 @@ import kotlin.concurrent.thread
 internal class CoachLoopback(
     private val context: Context,
     private val status: Int = 200,
+    private val rejectThinkingOnce: Boolean = false,
     private val answer: (Int,JSONObject) -> String,
 ) : Closeable {
     private val serverKeys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -85,7 +86,8 @@ internal class CoachLoopback(
                         check(body.getBoolean("stream") && !body.has("tools"))
                         check(body.getString("model") == "deepseek-flash")
                         check(body.getJSONObject("response_format").getString("type") == "json_object")
-                        check(body.getJSONObject("thinking").getString("type") in setOf("enabled", "disabled"))
+                        if (rejectThinkingOnce && calls > 0) check(!body.has("thinking"))
+                        else check(body.getJSONObject("thinking").getString("type") in setOf("enabled", "disabled"))
                         val messages = body.getJSONArray("messages")
                         check(messages.length() == 2)
                         val content = messages.getJSONObject(1).getJSONArray("content")
@@ -98,7 +100,8 @@ internal class CoachLoopback(
                         val reply = answer(count.incrementAndGet(),body)
                         val mime = if (reply.startsWith("data:")) "text/event-stream" else "application/json"
                         val payload = reply.toByteArray()
-                        val head = "HTTP/1.1 $status Test\r\nContent-Type: $mime; charset=utf-8\r\nContent-Length: " +
+                        val code = if (rejectThinkingOnce && calls == 1) 400 else status
+                        val head = "HTTP/1.1 $code Test\r\nContent-Type: $mime; charset=utf-8\r\nContent-Length: " +
                             payload.size + "\r\nConnection: close\r\n\r\n"
                         client.getOutputStream().apply { write(head.toByteArray()); write(payload); flush() }
                     }

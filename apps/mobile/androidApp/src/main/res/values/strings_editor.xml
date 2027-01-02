@@ -270,6 +270,8 @@
     <string name="editor_layout_scroll">Scroll</string>
     <string name="editor_layout_scroll_detail">View and write across pages in one vertical flow</string>
     <string name="editor_layout_single_detail">Show one page at a time</string>
+    <string name="editor_seamless">Seamless reading</string>
+    <string name="editor_seamless_detail">Hide the line between pages in scrolling notes and PDFs.</string>
     <string name="editor_page_boundary">Page boundary line</string>
     <string name="editor_page_boundary_detail">Show a divider between pages in Scroll layout.</string>
     <string name="editor_single_finger_scroll">Single-finger scroll</string>

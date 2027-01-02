@@ -26,8 +26,10 @@ internal object NotebookRenderer {
                  imageBitmaps: Map<String, android.graphics.Bitmap>? = null, drawBackground: Boolean = true, covers: Boolean = true) {
         val w = width.toFloat()
         val h = height.toFloat()
-        if (drawBackground && !page.template.startsWith("inf-")) { canvas.drawColor(PagePaper.argb(page.paperColor)); drawPageTemplate(AndroidPageCanvas(canvas), page.template, w, h, page.paperColor) }
+        if (drawBackground && !page.template.startsWith("inf-")) canvas.drawPaper(page, w, h)
         val scratch = local.get()!!
+        val pageInk = ink ?: scratch.ink
+        pageInk.paperScale = page.heightScale
         for (layer in page.layers) {
             if (!layer.visible) continue
             // Images, notes and text are stacked by their z; ink sits at a fixed level between them.
@@ -35,7 +37,7 @@ internal object NotebookRenderer {
             for (item in objects) if (PageOrder.z(item) < PageOrder.INK) drawObject(canvas, item, w, h, scratch, filesDir, allowImageDecode, imageBitmaps)
             // A big canvas skips the ink that is not in the clip (the view, when this draws to the screen).
             val clip = if (page.strokes.size >= CULL_MIN_STROKES) canvas.clipBounds else null
-            for (stroke in page.strokes) if (stroke.layerId == layer.id && (clip == null || strokeInView(stroke, clip, w, h))) drawStroke(canvas, stroke, w, h, ink, viewportZoom)
+            for (stroke in page.strokes) if (stroke.layerId == layer.id && (clip == null || strokeInView(stroke, clip, w, h))) drawStroke(canvas, stroke, w, h, pageInk, viewportZoom)
             for (item in objects) if (PageOrder.z(item) >= PageOrder.INK) drawObject(canvas, item, w, h, scratch, filesDir, allowImageDecode, imageBitmaps)
         }
         if (covers) drawCovers(canvas, page, w, h)
@@ -94,7 +96,7 @@ internal object NotebookRenderer {
             canvas.rotate(image.rotation, scratch.bounds.centerX(), scratch.bounds.centerY())
             canvas.scale(if (image.flipX) -1f else 1f, if (image.flipY) -1f else 1f, scratch.bounds.centerX(), scratch.bounds.centerY())
         }
-        canvas.drawBitmap(bitmap, null, scratch.bounds, scratch.imagePaint)
+        canvas.drawPageImage(image, bitmap, scratch.bounds, scratch.imagePaint)
         if (transformed) canvas.restore()
     }
 
@@ -125,7 +127,7 @@ internal object NotebookRenderer {
         val left = text.x * w
         val top = text.y * h
         val cardWidth = text.boxWidth.coerceIn(.08f, 1f) * w
-        val cardHeight = h * (.055f * (text.size / 22f)).coerceIn(.035f, .16f)
+        val cardHeight = h * text.cardHeightFraction
         val right = left + cardWidth
         val bottom = top + cardHeight
         val radius = cardHeight * .18f
@@ -270,7 +272,7 @@ internal object NotebookRenderer {
             return
         }
         if (JetpackInkEngine.supports(stroke.engine) && !stroke.filled) {
-            (ink ?: local.get()!!.ink).draw(canvas, stroke, width, height, viewportZoom)
+            (ink ?: local.get()!!.ink.apply { paperScale = 1f }).draw(canvas, stroke, width, height, viewportZoom)
             return
         }
         val scratch = local.get()!!

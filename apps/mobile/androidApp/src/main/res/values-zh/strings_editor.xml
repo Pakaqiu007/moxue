@@ -147,8 +147,8 @@
     <string name="editor_symbols">符号</string>
     <string name="editor_hide_symbols">隐藏符号</string>
     <string name="editor_insert_symbol">插入 %1$s</string>
-    <string name="editor_rail_study">学习</string>
-    <string name="editor_study_title">学习</string>
+    <string name="editor_rail_study">背诵复习</string>
+    <string name="editor_study_title">背诵与复习</string>
     <string name="editor_cover">遮挡块</string>
     <string name="editor_cover_detail">遮住页面的一部分来自测</string>
     <string name="editor_study_draw">绘制遮挡块</string>
@@ -269,6 +269,8 @@
     <string name="editor_layout_scroll">滚动</string>
     <string name="editor_layout_scroll_detail">在一个纵向连续视图中浏览和书写多个页面</string>
     <string name="editor_layout_single_detail">一次显示一个页面</string>
+    <string name="editor_seamless">无缝阅读</string>
+    <string name="editor_seamless_detail">隐藏滚动笔记与 PDF 纸页之间的分隔线。</string>
     <string name="editor_page_boundary">页面分界线</string>
     <string name="editor_page_boundary_detail">在滚动布局中显示页面之间的分隔线。</string>
     <string name="editor_single_finger_scroll">单指滚动</string>

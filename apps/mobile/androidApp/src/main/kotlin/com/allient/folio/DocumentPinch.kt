@@ -1,119 +1,209 @@
 package com.allient.folio
 
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.runtime.*
+import android.content.SharedPreferences
+import android.os.Build
+import android.view.MotionEvent
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.view.View
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerType
-import androidx.compose.ui.input.pointer.pointerInput
-import kotlin.math.abs
+import androidx.compose.ui.layout.layout
+import java.util.WeakHashMap
+import kotlin.math.roundToInt
 
 /**
- * Pinch-to-zoom for a scrolling list of pages (issue #13). While the fingers move, the whole list is only scaled and
- * shifted as one picture: no page is resized, laid out or redrawn, so it stays smooth however much is on the pages.
- * When they lift, [onZoom] applies the new zoom once: the factor, and where the point that was at `from` ended up (`to`),
- * both in this element's pixels. [limit] bounds the factor to the zooms allowed.
+ * The lazy list must fill the *new* viewport, particularly when zooming out. Resize its slots,
+ * keeping each AndroidView at its committed size until release. The layer scales vertically and
+ * the native canvas projects horizontally so previously clipped paper can enter from either side.
+ * No window-sized screenshot, AndroidView resize or PDF render request for each pinch step.
  */
-internal fun Modifier.documentPinch(
-    enabled: Boolean, limit: (Float) -> Float,
-    /** Whether the pen is on or near the page at this time: then no pinch starts, and one in progress is called off. */
-    blocked: ((time: Long) -> Boolean)? = null,
-    /**
-     * Takes the fingers from the pages instead of consuming them. Consuming a finger stops Compose from handing the page
-     * view anything until every contact lifts, so a pen landing beside two palms could not write. Only for a list whose
-     * own scrolling is off, since nothing else keeps it from following the fingers.
-     */
-    take: (() -> Unit)? = null,
-    /** A pen landing called off a pinch: its first position was mapped through the preview, so it is not to be trusted. */
-    onPenCalledOff: () -> Unit = {},
-    /** The fingers are on something above the pages (the ruler), so they never pinch. */
-    held: () -> Boolean = { false },
-    onZoom: (factor: Float, from: Offset, to: Offset) -> Unit,
-): Modifier = composed {
-    val currentBlocked by rememberUpdatedState(blocked)
-    val currentTake by rememberUpdatedState(take)
-    val currentCalledOff by rememberUpdatedState(onPenCalledOff)
-    var factor by remember { mutableFloatStateOf(1f) }
-    var shift by remember { mutableStateOf(Offset.Zero) }
-    val currentLimit by rememberUpdatedState(limit)
-    val currentHeld by rememberUpdatedState(held)
-    val currentZoom by rememberUpdatedState(onZoom)
-    // The gesture is read outside the scaled layer, so its coordinates don't move with the preview.
-    val gesture = if (!enabled) Modifier else Modifier.pointerInput(Unit) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            var startSpan = 0f
-            var from = Offset.Zero
-            var to = Offset.Zero
-            var pinching = false
-            try {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (currentHeld()) break
-                    val fingers = event.changes.filter { it.pressed }
-                    // A pen on the page means writing, never zooming; a palm beside it must not scale the document.
-                    val pen = event.changes.any { it.type == PointerType.Stylus || it.type == PointerType.Eraser }
-                    val refuse = currentBlocked
-                    if (refuse != null && (pen || refuse(event.changes.first().uptimeMillis))) {
-                        if (pen && pinching) currentCalledOff()
-                        pinching = false
-                        break
-                    }
-                    if (fingers.size == 2 && !pen) {
-                        val centre = (fingers[0].position + fingers[1].position) / 2f
-                        val span = (fingers[0].position - fingers[1].position).getDistance()
-                        if (startSpan == 0f) { startSpan = span; from = centre }
-                        // Two fingers moving together scroll; only a changing distance between them is a pinch.
-                        if (!pinching && abs(span - startSpan) > viewConfiguration.touchSlop * 1.5f) { pinching = true; startSpan = span; from = centre }
-                        if (pinching && startSpan > 0f) {
-                            to = centre
-                            factor = currentLimit(span / startSpan)
-                            shift = to - from * factor
-                        }
-                    } else if (fingers.size < 2 && !pinching) {
-                        startSpan = 0f
-                    }
-                    if (pinching) currentTake?.invoke() ?: event.changes.forEach { it.consume() }
-                    if (event.changes.none { it.pressed } || (pinching && fingers.size < 2)) break
-                }
-                if (pinching) {
-                    // Reset preview transform atomically with the committed zoom so the remaining finger never sees double-scale.
-                    val committedFactor = factor
-                    val committedFrom = from
-                    val committedTo = to
-                    factor = 1f; shift = Offset.Zero
-                    currentZoom(committedFactor, committedFrom, committedTo)
-                    // Swallow what is left of the gesture, so the finger still down does not scroll or write.
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.changes.none { it.pressed }) break
-                        currentTake?.invoke() ?: event.changes.forEach { it.consume() }
-                    }
-                }
-            } finally {
-                factor = 1f; shift = Offset.Zero
+internal class DocumentPreview {
+    // Only the item measure pass observes this value. Horizontal movement never invalidates layout.
+    var zoom by mutableFloatStateOf(0f)
+        private set
+    var left = 0f
+        private set
+    private val views = WeakHashMap<View, Unit>()
+    fun attach(view: View) { views[view] = Unit }
+    private val beforePinch = WeakHashMap<View, Int>()
+    fun detach(view: View) { views.remove(view); beforePinch.remove(view) }
+    fun topBeforePinch(view: View): Int? = beforePinch[view]
+    private fun redraw() { for (view in views.keys) if (view.isAttachedToWindow) view.invalidate() }
+
+    private var anchor: SheetAnchor? = null
+    private var originalZoom = 1f
+    private var focus = 0f
+    private var projectedLeft = 0f
+    private var wasExpanding = false
+    private var lastLayout: Any? = null
+
+    fun move(
+        list: LazyListState, currentZoom: Float, currentLeft: Float, target: Float,
+        from: Offset, to: Offset, bound: (Float, Float) -> Float,
+    ) {
+        val previous = zoom.takeIf { it > 0f } ?: currentZoom
+        val factor = target / previous
+        // A page that fits the viewport is forced to centre (X) or top (Y).
+        // While enlarging it, keep projecting the ORIGINAL pinch point from
+        // under the fingers. Feeding each forced position back into the next
+        // frame makes the user's point slip even after the page fills the view.
+        val growing = target > previous
+        val origin = when {
+            zoom == 0f -> currentLeft
+            growing && wasExpanding -> projectedLeft
+            else -> left
+        }
+        projectedLeft = projectAxis(origin, from.x, to.x, factor)
+        val nextLeft = bound(projectedLeft, target)
+        if (zoom == 0f && target == currentZoom && nextLeft == currentLeft) return
+        if (anchor == null && target != currentZoom) {
+            val items = list.layoutInfo.visibleItemsInfo
+            val item = items.firstOrNull { from.y < it.offset + it.size } ?: items.lastOrNull() ?: return
+            // The AndroidViews stay at their committed size during a preview. Save
+            // their original screen origin once, before remeasuring the list slots.
+            beforePinch.clear()
+            val screen = IntArray(2)
+            for (view in views.keys) if (view.isAttachedToWindow) {
+                view.getLocationOnScreen(screen)
+                beforePinch[view] = screen[1]
             }
+            anchor = SheetAnchor(item.index, item.offset, item.size, from.y)
+            originalZoom = currentZoom
+            focus = from.y
+        }
+        val point = anchor
+        if (point != null) {
+            // A zoom out near either end can be clamped by the list. Rebase on the actual
+            // measured position once, so reversing direction does not have to undo invisible travel.
+            val measured = list.layoutInfo
+            if ((!growing || !wasExpanding) && measured !== lastLayout &&
+                (!list.canScrollBackward || !list.canScrollForward)) {
+                val item = measured.visibleItemsInfo.firstOrNull { it.index == point.index }
+                if (item != null && kotlin.math.abs(item.size - point.size * previous / originalZoom) < 1.5f) {
+                    val actual = item.offset + (point.focus - point.top) / point.size.coerceAtLeast(1) * item.size
+                    if (kotlin.math.abs(actual - focus) > 1f) focus = actual
+                }
+            }
+            lastLayout = measured
+            focus = projectAxis(focus, from.y, to.y, factor)
+            list.requestScrollToItem(point.index, point.offset(target / originalZoom, focus))
+        }
+        wasExpanding = growing
+        if (zoom != target || left != nextLeft) {
+            left = nextLeft
+            zoom = target
+            redraw()
         }
     }
-    gesture.graphicsLayer {
-        scaleX = factor; scaleY = factor; translationX = shift.x; translationY = shift.y
-        transformOrigin = TransformOrigin(0f, 0f)
+
+    val scaling get() = anchor != null
+
+    fun finish(list: LazyListState, commit: ((Float, Float) -> Unit)?) {
+        if (zoom == 0f) return
+        if (commit == null) {
+            // A pen took over a palm pinch. Restore the original page before its next sample.
+            anchor?.let { list.requestScrollToItem(it.index, -it.top) }
+        } else {
+            beforePinch.clear()
+            commit(zoom, left)
+        }
+        anchor = null
+        lastLayout = null
+        wasExpanding = false
+        projectedLeft = 0f
+        zoom = 0f
+        redraw()
     }
 }
 
 /**
- * Scrolls [this] list so that after zooming by [factor] the spot that was at `fromY` sits at `toY`. [gap] is the part of
- * each item that does not scale.
+ * When the nib interrupts a two-palm pinch, requestScrollToItem takes effect on
+ * the next layout. A complete stroke, including its DOWN, may arrive before
+ * then. Convert the stylus to its pre-pinch page without discarding any samples
+ * or changing the event delivered to another page. X is already page-local
+ * because the preview only scales the slot vertically.
  */
-internal fun androidx.compose.foundation.lazy.LazyListState.zoomAround(factor: Float, fromY: Float, toY: Float, gap: Float = 0f) {
-    val visible = layoutInfo.visibleItemsInfo
-    val item = visible.firstOrNull { fromY < it.offset + it.size } ?: visible.lastOrNull() ?: return
-    val within = (fromY - item.offset) / item.size.coerceAtLeast(1)
-    val size = (item.size - gap) * factor + gap
-    requestScrollToItem(item.index, kotlin.math.round(within * size - toY).toInt())
+internal class PinchPenHandoff {
+    private var pointer = MotionEvent.INVALID_POINTER_ID
+    private var top = 0
+
+    fun remap(page: View, preview: DocumentPreview?, pen: DocumentPenState?, event: MotionEvent): MotionEvent? {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) pointer = MotionEvent.INVALID_POINTER_ID
+        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) &&
+            pen?.displacedDown == true && FingerDrawing.isPen(event, event.actionIndex)) {
+            top = preview?.topBeforePinch(page) ?: return null
+            pen.displacedDown = false
+            pointer = event.getPointerId(event.actionIndex)
+        }
+        if (pointer == MotionEvent.INVALID_POINTER_ID) return null
+        val at = event.findPointerIndex(pointer)
+        if (action == MotionEvent.ACTION_UP || at < 0 ||
+            (action == MotionEvent.ACTION_POINTER_UP && event.actionIndex == at)) pointer = MotionEvent.INVALID_POINTER_ID
+        if (at < 0) return null
+        val dy = (if (Build.VERSION.SDK_INT >= 29) event.getRawY(at) - event.getY(at)
+            else event.rawY - event.y) - top
+        if (kotlin.math.abs(dy) < .5f) return null
+        return MotionEvent.obtain(event).apply { offsetLocation(0f, dy) }
+    }
+}
+
+internal fun Modifier.sheetSlot(preview: DocumentPreview, baseHeightPx: Float, committedZoom: Float) =
+    layout { measurable, constraints ->
+        val page = measurable.measure(constraints)
+        val scale = preview.zoom
+        val slotHeight = if (scale <= 0f || scale == committedZoom) page.height
+            else (baseHeightPx * scale).roundToInt().coerceAtLeast(1)
+        layout(page.width, slotHeight) {
+            page.placeWithLayer(0, 0) {
+                transformOrigin = TransformOrigin(0f, 0f)
+                scaleY = slotHeight.toFloat() / page.height.coerceAtLeast(1)
+            }
+        }
+    }
+
+/** A single inside edge. The desk and the last page never get a frame. */
+internal class PageSeam(private val view: View) {
+    var visible = false
+        set(value) { if (field != value) { field = value; view.invalidate() } }
+    private val paint = Paint()
+    // A texture made at a fractional zoom can end in a partly transparent texel.
+    // Cover the last row with paper, including when the divider is switched off.
+    fun fillEdge(canvas: Canvas, left: Float, right: Float, color: Int) {
+        paint.color = color
+        canvas.drawRect(left, view.height - 2f, right, view.height.toFloat(), paint)
+    }
+    fun draw(canvas: Canvas, left: Float, right: Float, dark: Boolean, scaleY: Float = 1f) {
+        if (!visible || right <= left) return
+        paint.color = if (dark) 0x38FFFFFF else 0x30000000
+        val thickness = (view.resources.displayMetrics.density * .65f).coerceAtLeast(1f) / scaleY
+        val bottom = view.height.toFloat()
+        canvas.drawRect(left, bottom - thickness, right, bottom, paint)
+    }
+}
+
+internal const val SEAMLESS_READING = "seamlessReading"
+
+/** Shared with the reader, including when the note and PDF are open side by side. */
+@Composable
+internal fun rememberSeamlessReading(prefs: SharedPreferences): Boolean {
+    var seamless by remember(prefs) { mutableStateOf(prefs.getBoolean(SEAMLESS_READING, false)) }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
+            if (key == SEAMLESS_READING || key == null) seamless = p.getBoolean(SEAMLESS_READING, false)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return seamless
 }

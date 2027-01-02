@@ -363,7 +363,7 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     var gestures = ReaderGesturePreferences()
     /** Off: only a pen writes or erases; a finger (or a resting palm) scrolls and zooms instead. Shared with notebooks. */
     var fingerDrawing = true
-    /** A pen touched the page (see [FingerDrawing.penUsed]). */
+    /** A pen touched the page. */
     var onPenDown: () -> Unit = {}
     /** What the pen's buttons do: holding to erase is applied to the stroke here, clicks go to [onPenButton]. */
     var penButtons = PenButtonSettings()
@@ -474,6 +474,14 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
      * and the page list scrolls by it, and vertical drags are left to the list.
      */
     var documentZoom = false
+    internal val pageSeam = PageSeam(this)
+    internal var documentPreview: DocumentPreview? = null
+        set(value) {
+            if (field === value) return
+            field?.detach(this)
+            field = value
+            if (isAttachedToWindow) value?.attach(this)
+        }
     /** With Straight highlighter on (shared with notebooks), a nearly straight highlighter mark becomes a straight line with round ends. */
     var straightHighlighter = false
     private var documentBaseHeight = 0f
@@ -481,10 +489,10 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     var onDocumentZoom: (Float, Float, Float) -> Unit = { _, _, _ -> }
     /** Applies the book's shared zoom and horizontal pan; [baseHeight] is this page's height at 100 %. */
     fun applyDocumentViewport(zoom: Float, x: Float, baseHeight: Float) {
-        if (scaleDetector.isInProgress) return
         if (zoom == this.zoom && x == panX && baseHeight == documentBaseHeight && panY == 0f) return
         this.zoom = zoom; panX = x; panY = 0f; documentBaseHeight = baseHeight
-        clampPan(); invalidate()
+        if (width > 0) clampPan()
+        invalidate()
     }
     fun setLayout(widthFit: Boolean, rect: RectF?, textEnhancement: Float, continuous: Boolean, rightToLeft: Boolean, alignTop: Boolean = false, clipCrop: Boolean = true) {
         val next = rect ?: RectF(0f, 0f, 1f, 1f)
@@ -539,7 +547,7 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     }
     private val erasedInGesture = mutableSetOf<String>()
     fun setDisplay(scale: Float, margin: Float, contrast: Float, brightness: Float) {
-        if (documentZoom) { if (displayZoom != scale) { displayZoom = scale; scheduleRender() } }
+        if (documentZoom) { if (displayZoom != scale) { displayZoom = scale; scheduleRender(debounceMillis = 150) } }
         else if (displayZoom != scale) { displayZoom = scale; zoom = scale; panX = 0f; panY = 0f; resetToTop = fitWidth; scheduleRender() }
         if (displayMargin != margin) { displayMargin = margin; invalidate() }
         if (displayContrast != contrast || displayBrightness != brightness) {
@@ -578,13 +586,20 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     private var draggingHandle = -1
     /** Set when a gesture must run as another tool for its whole length (for example a stylus grabbing a selection handle). */
     private var gestureToolOverride: String? = null
-    // While a pen or the eraser is active, one finger writes, so two fingers swiping sideways turn the page.
-    private var twoFingerTurn = false
+    private var navigating = false
+    private val pinchSpan = PinchSpan()
+    private val paperFling by lazy { PaperFling(this, move = { dx, dy ->
+        val oldX = panX; val oldY = panY
+        panX += dx; panY += dy
+        clampPan(); invalidate()
+        panX != oldX || panY != oldY
+    }, settled = { invalidate() }) }
     private var twoFingerX = 0f
     private var twoFingerY = 0f
     private val longPress = Runnable {
         if (drawing && tool == "Read") {
             selecting = true
+            if (documentZoom) penState.grabbed = true
             parent?.requestDisallowInterceptTouchEvent(true)
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             updateSelection(start, start)
@@ -701,20 +716,29 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
         if (active != null) ink.append(InkPoint(point.x, ReaderInk.strokeY(point.y, aspect), pressure, elapsed), active)
     }
     private fun clearStroke() { stroke.clear(); strokePressures.clear(); strokeTimes.clear(); ink.clearLive(); strokeBrush = null }
-    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            // Shared book zoom: the page list scales itself as one picture (Modifier.documentPinch).
-            if (documentZoom) return true
-            // Zoom around the fingers: the page point under the focus stays under it.
-            val next = (zoom * detector.scaleFactor).coerceIn(1f, 4f)
-            val ratio = next / zoom
-            val fx = detector.focusX - width / 2f; val fy = detector.focusY - height / 2f
-            panX = fx - (fx - panX) * ratio
-            panY = fy - (fy - panY) * ratio
-            zoom = next; clampPan(); invalidate(); return true
-        }
-        override fun onScaleEnd(detector: ScaleGestureDetector) { if (!documentZoom) { displayZoom = zoom; onZoomChange(zoom); scheduleRender() } }
-    })
+    /** The second finger cancels the page-turn candidate, even with a writing tool selected. */
+    private fun navigatePage(event: MotionEvent) {
+        val skip = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) event.actionIndex else -1
+        val count = event.pointerCount - (if (skip < 0) 0 else 1)
+        if (count !in 1..2) return
+        val a = if (skip == 0) 1 else 0
+        val b = if (count == 1) a else if (skip in 0..1) 2 else 1
+        val x = (event.getX(a) + event.getX(b) - width) / 2f
+        val y = (event.getY(a) + event.getY(b) - height) / 2f
+        val span = hypot(event.getX(a) - event.getX(b), event.getY(a) - event.getY(b))
+        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+            val target = if (count == 2 && gestures.pinch) pinchSpan.zoom(span,
+                ViewConfiguration.get(context).scaledTouchSlop.toFloat(), 1f, 4f) else null
+            val ratio = (target ?: zoom) / zoom
+            panX = projectAxis(panX, twoFingerX, if (gestures.slide) x else twoFingerX, ratio)
+            panY = projectAxis(panY, twoFingerY, if (gestures.slide) y else twoFingerY, ratio)
+            if (target != null) zoom = target
+            clampPan()
+            invalidate()
+        } else if (count == 2) pinchSpan.reset(span, zoom)
+        twoFingerX = x
+        twoFingerY = y
+    }
     init {
         contentDescription = "PDF page. Use Select to highlight text, Pen to write, or pinch to zoom."; isFocusable = true
         androidx.core.view.ViewCompat.setAccessibilityDelegate(this,accessibility)
@@ -724,7 +748,9 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     fun show(session: PdfReaderSession, page: Int, annotations: List<ReaderAnnotation>) {
         val pageChanged = this.session !== session || this.page != page
         if (pageChanged) {
+            if (!documentZoom) paperFling.stop()
             removeCallbacks(longPress); selectionJob?.cancel(); selecting = false; draggingHandle = -1; preview = null; previewGroups = emptyList()
+            aspect = session.knownAspect(page) ?: .707f
             this.session = session; this.page = page; bitmap = null; imageRegionsJob?.cancel(); imageRegions = session.knownImageRegions(page) ?: emptyList(); projections = emptyList(); projectionCache = emptyMap(); pendingInk.clear(); textLines = emptyList(); accessibility.invalidateRoot(); clearStroke(); zoom = displayZoom; panX = 0f; panY = 0f
             // Where the marks and ink go is worked out at the same time as the page renders, not after it, so they
             // appear together with the page instead of a moment later.
@@ -739,8 +765,8 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
         val w = pdfPageWidth(visibleWidth, crop.width())
         val h = w / aspect
         val left = (width - visibleWidth) / 2 + panX - crop.left * w
-        // In document zoom the page sits where it will once the list has resized this view, so a pinch frame never jumps.
-        val boxHeight = if (documentZoom && documentBaseHeight > 0f) documentBaseHeight * zoom else height.toFloat()
+        // A seamless slot can be shorter than the original fit box by the reader inset.
+        val boxHeight = height.toFloat()
         val top = (if (topAligned && h * crop.height() < boxHeight - inset) inset / 2 else (boxHeight - h * crop.height()) / 2) + panY - crop.top * h
         return pageBounds.apply { set(left, top, left + w, top + h) }
     }
@@ -755,8 +781,9 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     }
     private fun normalize(x: Float, y: Float): PointF { val b = bounds(); return PointF(((x - b.left) / b.width()).coerceIn(0f, 1f), ((y - b.top) / b.height()).coerceIn(0f, 1f)) }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        // In document zoom the size follows every pinch frame: render once it settles.
-        if (documentZoom) { clampPan(); scheduleRender(debounceMillis = 150); return }
+        // When scrolling, a cache hit should be visible immediately. Keep any previous bitmap
+        // until an appropriate resolution replacement is ready after a pinch.
+        if (documentZoom) { clampPan(); scheduleRender(debounceMillis = if (bitmap == null) 0 else 150); return }
         resetToTop = fitWidth; clampPan(); scheduleRender()
     }
     private fun scheduleRender(debounceMillis: Long = 0) {
@@ -771,6 +798,7 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                 if (debounceMillis > 0) delay(debounceMillis)
                 val ratio = current.knownAspect(index) ?: withContext(Dispatchers.IO) { current.aspect(index) }
                 aspect = ratio
+                if (documentZoom) clampPan()
                 if (resetToTop && !documentZoom) {
                     panY = ((bounds().height() * crop.height() - height) / 2f).coerceAtLeast(0f)
                     resetToTop = false
@@ -900,7 +928,18 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
         // (a book page on #F8F8F8 would otherwise end in a white band, and dark pages would end in white).
         paint.style = Paint.Style.FILL; paint.color = matte; paint.colorFilter = pageFilter; canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint); paint.colorFilter = null
         // The blank page shown while the next one renders goes through the page filter too: in dark pages it is dark, never a white flash.
-        val b = bounds(); paint.color = Color.WHITE; paint.colorFilter = pageFilter; canvas.drawRect(b, paint); paint.colorFilter = null
+        val b = bounds()
+        val live = documentPreview?.takeIf { it.zoom > 0f }
+        val factor = (live?.zoom ?: zoom) / zoom
+        val visibleWidth = b.width() * crop.width() * factor
+        val limit = ((visibleWidth - width) * .5f).coerceAtLeast(0f)
+        val offset = if (live == null) panX else (live.left - width * (1f - live.zoom) * .5f).coerceIn(-limit, limit)
+        val paperLeft = (width - visibleWidth) * .5f + offset
+        if (live != null) {
+            canvas.translate(paperLeft - (b.left + crop.left * b.width()) * factor, 0f)
+            canvas.scale(factor, 1f)
+        }
+        paint.color = Color.WHITE; paint.colorFilter = pageFilter; canvas.drawRect(b, paint); paint.colorFilter = null
         val pageClip = canvas.save()
         clipPage(canvas, b)
         bitmap?.let { paint.alpha = 255; paint.colorFilter = pageFilter; canvas.drawBitmap(it, null, b, paint); paint.colorFilter = null }
@@ -964,6 +1003,7 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
             paint.style = Paint.Style.FILL
         }
         canvas.restoreToCount(checkpoint)
+        pageSeam.draw(canvas, paperLeft, paperLeft + visibleWidth, nightPages, factor)
     }
 
     // Palm rejection while a pen or the eraser is picked: the page sees the pen as a single-pointer gesture, and a finger
@@ -979,7 +1019,8 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.pointerCount > 0 && FingerDrawing.isPen(event, 0)) {
-            penState.proximity.hovered(event.eventTime) // the hand is about to rest on the glass
+            if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) penState.proximity.hoverExited(event.eventTime)
+            else penState.proximity.hovered(event.eventTime)
             if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) keepPenKeys()
             penButtonTracker.update(event, penButtons)?.let(onPenButton)
             // "Work while hovering": a held button set to erase or pan works without the nib on the screen (pen tools only).
@@ -995,7 +1036,13 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
         return super.dispatchGenericMotionEvent(event)
     }
 
+    private val pinchPen = PinchPenHandoff()
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val corrected = pinchPen.remap(this, documentPreview, penState, event) ?: return dispatchPageInput(event)
+        return try { dispatchPageInput(corrected) } finally { corrected.recycle() }
+    }
+
+    private fun dispatchPageInput(event: MotionEvent): Boolean {
         val action = event.actionMasked
         if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) && FingerDrawing.isPen(event, event.actionIndex)) onPenDown()
         // A gesture already being filtered finishes filtered, even if the tool or the switch changed meanwhile.
@@ -1023,7 +1070,8 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
     /** A finger gesture that starts while the pen touches or was just near is dropped as a whole; so are its orphan events. */
     private fun dispatchFinger(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) fingerBlocked = penState.blocks(event.eventTime)
+        if (action == MotionEvent.ACTION_DOWN) fingerBlocked = penState.navigating ||
+            (if (fingerDrawing) penState.blocks(event.eventTime) else penState.blocksNavigation(event.eventTime))
         else if (fingerGesture == null) fingerBlocked = true
         val ending = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
         if (fingerBlocked) {
@@ -1095,7 +1143,21 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
             val bottomControls = dp(ReaderChromeBands.BOTTOM_DP)
             if (event.y < topControls || event.y > height - bottomControls) return false
         }
-        if ((tool == "Read" || tool == "Pan") && gestures.pinch) scaleDetector.onTouchEvent(event)
+        if (!documentZoom) paperFling.sample(event)
+        if (navigating && event.actionMasked != MotionEvent.ACTION_POINTER_DOWN) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP -> navigatePage(event)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    navigating = false
+                    if (event.actionMasked == MotionEvent.ACTION_CANCEL) { zoom = displayZoom; clampPan(); invalidate() }
+                    else {
+                        if (zoom != displayZoom) { displayZoom = zoom; onZoomChange(zoom); scheduleRender(debounceMillis = 120) }
+                        if (gestures.slide) paperFling.release(event.eventTime)
+                    }
+                }
+            }
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 removeCallbacks(longPress)
@@ -1105,6 +1167,7 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                 draggingHandle = selectionHandles().withIndex().filter { (_, it) -> hypot(event.x - it.x, event.y - it.y - handleDrop) < dp(40f) }
                     .minByOrNull { (_, it) -> hypot(event.x - it.x, event.y - it.y - handleDrop) }?.index ?: -1
                 if (draggingHandle >= 0) {
+                    if (documentZoom) penState.grabbed = true
                     // Grabbing a selection handle only moves the handle, even for a stylus that would otherwise write.
                     gestureToolOverride = "Read"; clearStroke()
                     val groups = projections.firstOrNull { it.annotation.id == "selection" }?.groups.orEmpty()
@@ -1123,9 +1186,10 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                 parent?.requestDisallowInterceptTouchEvent(!scrolling || (tool != "Read" && tool != "Pan") || (zoom > 1f && !documentZoom)); previous = PointF(event.x,event.y); gestureStartX = event.x; gestureStartY = event.y; downAt = event.eventTime; start = normalize(event.x,event.y); drawing = true; if (tool == "Pen" && draggingHandle < 0) startStroke(start, event); if (tool == "Eraser") { erasedInGesture.clear(); eraseWaiting = documentZoom && !FingerDrawing.isPen(event, 0); if (!eraseWaiting && !restartAtMove) eraseAt(event.x, event.y) }; return true }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 removeCallbacks(longPress); selecting = false; draggingHandle = -1; selectionJob?.cancel(); drawing = false; clearStroke()
-                // In a scrolling book the list handles two fingers (penDocumentScroll).
-                twoFingerTurn = !documentZoom && event.pointerCount == 2 && (tool == "Pen" || tool == "Eraser")
-                if (twoFingerTurn) { twoFingerX = (event.getX(0) + event.getX(1)) / 2f; twoFingerY = (event.getY(0) + event.getY(1)) / 2f }
+                if (!documentZoom && (gestures.pinch || gestures.slide) && (tool == "Read" || tool == "Pan" || penOnly)) {
+                    navigating = true
+                    navigatePage(event)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (restartAtMove) {
@@ -1135,13 +1199,8 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                     if (tool == "Eraser" && drawing) eraseAt(event.x, event.y)
                     return true
                 }
-                if (twoFingerTurn && event.pointerCount == 2) {
-                    val dx = (event.getX(0) + event.getX(1)) / 2f - twoFingerX
-                    val dy = (event.getY(0) + event.getY(1)) / 2f - twoFingerY
-                    if (abs(dx) >= max(dp(48f), width * .12f) && abs(dx) > abs(dy) * 1.25f) { twoFingerTurn = false; onPageTurn((dx < 0f) != rtl) }
-                }
                 if (!selecting && draggingHandle < 0 && hypot(event.x - gestureStartX, event.y - gestureStartY) > android.view.ViewConfiguration.get(context).scaledTouchSlop) removeCallbacks(longPress)
-                if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
+                if (event.pointerCount == 1) {
                     if (draggingHandle >= 0) {
                         val point = normalize(event.x, event.y - handleDrop)
                         updateSelection(if (draggingHandle == 0) point else selectionFrom, if (draggingHandle == 1) point else selectionTo)
@@ -1150,9 +1209,8 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                         if (eraseWaiting && hypot(event.x - gestureStartX, event.y - gestureStartY) > android.view.ViewConfiguration.get(context).scaledTouchSlop) { eraseWaiting = false; eraseAt(gestureStartX, gestureStartY) }
                         if (!eraseWaiting) eraseAt(event.x, event.y)
                     }
-                    if ((tool == "Read" || tool == "Pan") && gestures.slide && !selecting && draggingHandle < 0 && (zoom > 1f || fitWidth)) {
-                        panX += event.x - previous.x
-                        if (documentZoom) { clampPan(); invalidate(); onDocumentZoom(zoom, panX, 0f) } else { panY += event.y - previous.y; clampPan() }
+                    if (!documentZoom && (tool == "Read" || tool == "Pan") && gestures.slide && !selecting && draggingHandle < 0 && (zoom > 1f || fitWidth)) {
+                        panX += event.x - previous.x; panY += event.y - previous.y; clampPan()
                     }
                     if (tool == "Pen" && drawing && stroke.size < 10000) {
                         for (i in 0 until event.historySize) addStrokePoint(normalize(event.getHistoricalX(i),event.getHistoricalY(i)), event.getHistoricalPressure(i), event.getHistoricalEventTime(i) - downAt, event)
@@ -1172,7 +1230,7 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                 previous = PointF(event.x,event.y); invalidate()
             }
             MotionEvent.ACTION_UP -> {
-                removeCallbacks(longPress); twoFingerTurn = false
+                removeCallbacks(longPress)
                 if ((selecting && hypot(event.x - gestureStartX, event.y - gestureStartY) > dp(18f)) || draggingHandle >= 0) {
                     val point = normalize(event.x, event.y - if (draggingHandle >= 0) handleDrop else 0f)
                     updateSelection(if (draggingHandle == 0) point else if (draggingHandle == 1) selectionFrom else start,
@@ -1232,6 +1290,8 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                         }
                     }
                 }
+                if (!documentZoom && gestures.slide && !isTap && drawing && (tool == "Read" || tool == "Pan") && zoom > 1.01f)
+                    paperFling.release(event.eventTime)
                 if (gestures.slide && !pageTapHandled && drawing && (tool == "Read" || tool == "Pan") && !scrolling && zoom <= 1.01f) {
                     val threshold = max(dp(48f), width * .12f)
                     if (abs(dx) >= threshold && abs(dx) > abs(dy) * 1.25f) onPageTurn((dx < 0f) != rtl)
@@ -1265,16 +1325,17 @@ internal class PdfPageReaderView(context: Context) : View(context), PenPage {
                 }
                 selecting = false; draggingHandle = -1; drawing = false; invalidate(); performClick()
             }
-            MotionEvent.ACTION_CANCEL -> { twoFingerTurn = false; gestureToolOverride = null; removeCallbacks(longPress); selectionJob?.cancel(); selecting = false; draggingHandle = -1; drawing = false; clearStroke(); invalidate() }
+            MotionEvent.ACTION_CANCEL -> { gestureToolOverride = null; removeCallbacks(longPress); selectionJob?.cancel(); selecting = false; draggingHandle = -1; drawing = false; clearStroke(); invalidate() }
         }
         return true
     }
     override fun performClick(): Boolean { super.performClick(); return true }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        documentPreview?.attach(this)
         // Compose can detach and re-attach the same view; a cancelled scope would leave the page blank.
         if (!scope.isActive) { scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate); scheduleRender(); updateProjections() }
     }
-    override fun onDetachedFromWindow() { removeCallbacks(longPress); fingerGesture?.recycle(); fingerGesture = null; penInContact = false; penState.fingers -= this; if (penState.contact === this) penState.contact = null; fingerBlocked = false; scope.cancel(); bitmap = null; clearStroke(); ink.release()
+    override fun onDetachedFromWindow() { if (!documentZoom) paperFling.stop(); documentPreview?.detach(this); navigating = false; removeCallbacks(longPress); fingerGesture?.recycle(); fingerGesture = null; penInContact = false; penState.fingers -= this; if (penState.contact === this) penState.contact = null; fingerBlocked = false; scope.cancel(); bitmap = null; clearStroke(); ink.release()
         projectionCache = emptyMap(); marksLayer?.recycle(); marksLayer = null; marksLayerFor = null; super.onDetachedFromWindow() }
 }

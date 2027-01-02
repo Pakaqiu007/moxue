@@ -71,9 +71,10 @@ internal fun NotebookPageThumbnail(page: NotebookPage, modifier: Modifier = Modi
         onDispose(cancel)
     }
     var box by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    // A wide page keeps its shape inside the box: as wide as fits, centred on the grey desk.
-    val width = if (box.width <= 0 || box.height <= 0) 0 else if (pageAspect != null) minOf(box.width, (box.height / pageAspect).toInt()).coerceAtLeast(1) else box.width
-    val height = if (width == 0) 0 else if (pageAspect != null) (width * pageAspect).toInt().coerceAtLeast(1) else box.height
+    // Wide and extended sheets keep their shape, including the last row.
+    val shape = if (page.gaps.isEmpty()) pageAspect else (pageAspect ?: 1.6f) * page.heightScale
+    val width = if (box.width <= 0 || box.height <= 0) 0 else if (shape != null) minOf(box.width, (box.height / shape).toInt()).coerceAtLeast(1) else box.width
+    val height = if (width == 0) 0 else if (shape != null) (width * shape).toInt().coerceAtLeast(1) else box.height
     // Drawn once off the main thread (after its images loaded), then reused while the tile scrolls in and out of view.
     val imagesReady = imagePaths.isEmpty() || loadedImages.keys.containsAll(imagePaths)
     var drawn by remember { mutableStateOf<Triple<NotebookPage, IntArray, android.graphics.Bitmap>?>(null) }
@@ -83,7 +84,7 @@ internal fun NotebookPageThumbnail(page: NotebookPage, modifier: Modifier = Modi
         if (!imagesReady) kotlinx.coroutines.delay(1500)
         drawn = Triple(page, intArrayOf(width, height), ThumbnailCache.render(page, width, height, filesDir, loadedImages))
     }
-    Canvas(modifier.background(if (pageAspect != null) FolioColors.Desk else FolioColors.Page).then(if (bordered) Modifier.border(1.dp, ChromeLine) else Modifier)
+    Canvas(modifier.background(if (shape != null) FolioColors.Desk else FolioColors.Page).then(if (bordered) Modifier.border(1.dp, ChromeLine) else Modifier)
         .onSizeChanged { box = it }) {
         if (width <= 0 || height <= 0) return@Canvas
         val left = (size.width.toInt() - width) / 2f; val top = (size.height.toInt() - height) / 2f

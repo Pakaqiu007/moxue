@@ -14,14 +14,16 @@ fun NotebookPage.barePaperAt(x: Float, y: Float, aspect: Float): Boolean {
         val angle = toRadians(-image.rotation.toDouble())
         val dx = (x - (image.x + image.width / 2f)).toDouble()
         val dy = ((y - (image.y + image.height / 2f)) * aspect).toDouble()
+        val localY = dx * kotlin.math.sin(angle) + dy * kotlin.math.cos(angle)
         kotlin.math.abs(dx * kotlin.math.cos(angle) - dy * kotlin.math.sin(angle)) <= image.width / 2f &&
-            kotlin.math.abs(dx * kotlin.math.sin(angle) + dy * kotlin.math.cos(angle)) <= image.height * aspect / 2f
+            kotlin.math.abs(localY) <= image.height * aspect / 2f &&
+            !image.inOpening(.5f + (if (image.flipY) -1f else 1f) * localY.toFloat() / (image.height * aspect))
     }
     if (onPicture) return false
     // A study cover is laid over the page, not written on: what is under it decides.
     if (blocks.any { it.kind != InkBlock.Cover && it.layerId in visible && inside(it.x, it.y, it.width, it.height) }) return false
     // Link, recording and date cards are white.
-    if (texts.any { it.layerId in visible && it.kind != "plain" && inside(it.x, it.y, it.boxWidth, (.055f * it.size / 22f).coerceIn(.035f, .16f)) }) return false
+    if (texts.any { it.layerId in visible && it.kind != "plain" && inside(it.x, it.y, it.boxWidth, it.cardHeightFraction) }) return false
     return strokes.none { stroke ->
         stroke.filled && stroke.layerId in visible && stroke.points.isNotEmpty() && lightSurface(stroke.fillColor ?: stroke.color) &&
             x >= stroke.points.minOf { it.x } && x <= stroke.points.maxOf { it.x } && y >= stroke.points.minOf { it.y } && y <= stroke.points.maxOf { it.y }

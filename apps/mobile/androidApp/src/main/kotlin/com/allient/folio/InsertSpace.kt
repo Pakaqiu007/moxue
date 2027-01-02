@@ -1,0 +1,304 @@
+package com.allient.folio
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** The selected paper, including its transform. Nothing is written to a view during a preview. */
+internal class SpaceSession private constructor(
+    val view: InkCanvasView,
+    val side: DeskPage?,
+    val plan: SpacePlan,
+    val paper: RectF,
+    val clip: RectF,
+) {
+    fun unchanged(): Boolean = view.isAttachedToWindow && view.isShown &&
+        view.onScreen(RectF(0f, 0f, 1f, 1f)) == paper && view.matchesPage(plan.page)
+
+    companion object {
+        private fun InkCanvasView.matchesPage(page: NotebookPage) = !writing && !hasPendingEdits &&
+            strokes == page.strokes && texts == page.texts && blocks == page.blocks && images == page.images &&
+            layers == page.layers && paperGaps == page.gaps
+
+        fun start(
+            view: InkCanvasView?, side: DeskPage?, main: () -> NotebookPage, origin: Offset, size: IntSize,
+            error: (String) -> Unit,
+        ): SpaceSession? {
+            fun refuse(text: String): SpaceSession? { error(text); return null }
+            if (view == null || !view.isShown || view.width <= 0 || view.height <= 0 || view.infiniteCanvas)
+                return refuse("请先打开一张可写的分页纸张")
+            view.flushInput()
+            val page = if (side != null) side.latest() else main()
+            if (page == null || !view.matchesPage(page)) return refuse("页面正在更新，请稍后再试")
+            if (page.images.any { view.visibleLayer(it.layerId) && view.spaceImages[it.path] == null })
+                return refuse("底图未加载完成，暂时无法预览")
+            if (page.layers.none { it.visible && !it.locked }) return refuse("请先选择可写图层")
+            if (page.heightScale >= MAX_PAPER_SCALE) return refuse("本页已达到原纸高的 3 倍")
+            val paper = view.onScreen(RectF(0f, 0f, 1f, 1f))
+            val local = Rect()
+            if (!view.getLocalVisibleRect(local)) return refuse("请先将当前页移到可见区域")
+            val window = IntArray(2).also(view::getLocationInWindow)
+            val clip = RectF(local).apply { offset(window[0].toFloat(), window[1].toFloat()) }
+            if (side == null && !clip.intersect(origin.x, origin.y, origin.x + size.width, origin.y + size.height))
+                return refuse("请先将当前页移到可见区域")
+            if (!RectF.intersects(clip, paper)) return refuse("请先将纸张移到可见区域")
+            val plan = SpacePlan(page, view.pageShape) {
+                val box = view.textPageBounds(it)
+                (box.top / view.pageHeight)..(box.bottom / view.pageHeight)
+            }
+            return SpaceSession(view, side, plan, paper, clip)
+        }
+    }
+}
+
+/** A height change also moves a boxed question. Retire annotations for the previous geometry. */
+@Composable
+internal fun FollowSpaceChanges(coach: InkCoachState, noteId: String, page: NotebookPage, side: Boolean) {
+    var previous by remember(noteId, page.id, side) { mutableStateOf(page.gaps) }
+    LaunchedEffect(noteId, page.id, side, page.gaps) {
+        val before = previous
+        previous = page.gaps
+        if (before == page.gaps || coach.activePageId != page.id || coach.activeNoteId != noteId) return@LaunchedEffect
+        coach.setArea(coach.answerArea?.onResizedSheet(before, page.gaps), practiceAnswer = !side)
+    }
+}
+
+/** Last sibling of the editor. It owns the gesture before the pen, page swipe and list can see it. */
+@Composable
+internal fun SpaceOverlay(
+    session: SpaceSession, current: () -> Boolean, close: () -> Unit,
+    canUndo: Boolean, canRedo: Boolean, undo: () -> Unit, redo: () -> Unit,
+    error: (String) -> Unit, commit: (NotebookPage) -> Unit,
+) {
+    BackHandler { close() }
+    val stale = "页面已变化，本次未插入"
+    var hint by remember(session) { mutableStateOf("拖圆点定位，在纸上向下拉，松手插入") }
+    if (!current()) {
+        LaunchedEffect(session) { close(); error(stale) }
+        return
+    }
+    fun finish(action: () -> Unit) {
+        val valid = current() && session.unchanged()
+        close()
+        if (valid) action() else error(stale)
+    }
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize().testTag("insert-space-preview"),
+            factory = { SpaceDragView(it, session) },
+            update = { overlay ->
+                overlay.onHint = { hint = it }
+                overlay.onInsert = { line, extra ->
+                    finish {
+                        val result = session.plan.insert(line, extra)
+                        if (result == null) error("超出本页可插入范围，未修改内容")
+                        else commit(result)
+                    }
+                }
+            },
+        )
+        Surface(Modifier.fillMaxWidth(), color = FolioColors.Surface, shadowElevation = 3.dp) {
+            Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    Text(if (session.side == null) "插入空白" else "副页 · 插入空白", fontSize = 14.sp,
+                        color = ChromeInk, maxLines = 1)
+                    Text(hint, fontSize = 11.sp, lineHeight = 14.sp, color = ChromeMuted,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton({ finish(undo) }, enabled = canUndo, modifier = Modifier.testTag("space-undo")) { Text("撤销") }
+                TextButton({ finish(redo) }, enabled = canRedo, modifier = Modifier.testTag("space-redo")) { Text("重做") }
+                TextButton(close, modifier = Modifier.testTag("space-cancel")) { Text("取消") }
+            }
+        }
+    }
+}
+
+/** Native one-pointer surface so a system CANCEL, second contact or palm rejection can never commit. */
+internal class SpaceDragView(context: Context, private val session: SpaceSession) : View(context) {
+    var onInsert: (Float, Float) -> Unit = { _, _ -> }
+    var onHint: (String) -> Unit = {}
+    private val density = resources.displayMetrics.density
+    private val slop = maxOf(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), 6 * density)
+    private val plan = session.plan
+    private val paper = RectF(session.paper)
+    private val clip = RectF(session.clip)
+    private val shown = RectF()
+    private val brush = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private var line = Float.NaN
+    private var aligned = false
+    private var downY = 0f
+    private var positioning = false
+    private var extra = 0f
+    private var finger = MotionEvent.INVALID_POINTER_ID
+    private var submitted = false
+    private var preview: SpacePreview? = null
+    private val lineY get() = paper.top + line * paper.height()
+    private val handleX get() = shown.left + minOf(20f * density, shown.width() / 2f)
+    private val normalHint = "拖圆点定位，向下拉出空白；回拉可取消"
+
+    init { contentDescription = "插入空白预览" }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        val xy = IntArray(2).also(::getLocationInWindow)
+        paper.set(session.paper); paper.offset(-xy[0].toFloat(), -xy[1].toFloat())
+        clip.set(session.clip); clip.offset(-xy[0].toFloat(), -xy[1].toFloat())
+        shown.setIntersect(paper, clip)
+        if (line.isNaN() && !shown.isEmpty) choose(shown.centerY())
+    }
+
+    private fun choose(y: Float) {
+        val at = (y.coerceIn(shown.top, shown.bottom) - paper.top) / paper.height()
+        val nearest = plan.lineAt(at, 32f * density / paper.height())
+            ?.takeIf { paper.top + it * paper.height() in shown.top..shown.bottom }
+        aligned = nearest != null
+        line = nearest ?: at
+        onHint(when {
+            !aligned -> "红线穿过笔迹或对象，请移到空处"
+            line != at -> "已避开跨线对象，向下拉出空白"
+            else -> normalHint
+        })
+        invalidate()
+    }
+
+    private fun stop() {
+        finger = MotionEvent.INVALID_POINTER_ID
+        extra = 0f
+        positioning = false
+        parent?.requestDisallowInterceptTouchEvent(false)
+        invalidate()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (submitted || shown.isEmpty) return true
+        when (event.actionMasked) {
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                stop()
+                onHint("本次拖动已取消，可重新下拉")
+            }
+            MotionEvent.ACTION_DOWN -> {
+                if (!shown.contains(event.x, event.y) || event.pointerCount != 1 ||
+                    event.getToolType(0) !in listOf(MotionEvent.TOOL_TYPE_FINGER, MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_MOUSE)) return true
+                parent?.requestDisallowInterceptTouchEvent(true)
+                finger = event.getPointerId(0)
+                downY = event.y
+                val near = abs(lineY - downY) <= 16f * density
+                positioning = near && abs(event.x - handleX) <= 24f * density
+                if (!near || !aligned) choose(downY)
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (finger == MotionEvent.INVALID_POINTER_ID || event.getPointerId(0) != finger) return true
+                if (positioning || !aligned) {
+                    positioning = true
+                    choose(event.y)
+                } else {
+                    val drag = event.y - downY
+                    extra = if (drag < slop) 0f else drag / paper.height()
+                    onHint(when {
+                        overLimit() -> "最多延长到 3 倍纸高，请往回拖"
+                        extra > 0f -> "松手插入 · 高度约为当前纸高的 ${(extra * 100).roundToInt()}%"
+                        else -> normalHint
+                    })
+                    invalidate()
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val delta = extra
+                    val write = aligned && !positioning && delta > 0f && !overLimit() &&
+                        (event.flags and MotionEvent.FLAG_CANCELED) == 0
+                    stop()
+                    if (write) {
+                        submitted = true
+                        onInsert(line, delta)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun overLimit() = plan.page.heightScale * (1.0 + extra) > MAX_PAPER_SCALE
+
+    private fun drawSource(canvas: Canvas) {
+        val v = session.view
+        canvas.save()
+        canvas.clipRect(shown)
+        canvas.translate(paper.left, paper.top)
+        canvas.scale(v.zoom, v.zoom)
+        NotebookRenderer.drawPage(canvas, plan.page, v.width, v.pageHeight, v.context.filesDir,
+            allowImageDecode = false, viewportZoom = v.zoom, imageBitmaps = v.spaceImages)
+        canvas.restore()
+    }
+
+    override fun onDetachedFromWindow() {
+        if (android.os.Build.VERSION.SDK_INT >= 29) preview?.release()
+        preview = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (line.isNaN() || shown.isEmpty) return
+        val limit = overLimit()
+        val color = if (!aligned || limit) 0xffdf493d.toInt() else 0xff0e8c81.toInt()
+        val dy = if (limit) 0f else extra * paper.height()
+        val bottom = minOf(clip.bottom, paper.bottom + dy)
+        canvas.save()
+        canvas.clipRect(shown.left, shown.top, shown.right, bottom)
+        if (dy > 0f) {
+            // Original geometry, clipped below the chosen line. Never resample or write the PDF picture.
+            canvas.save()
+            if (canvas.clipRect(shown.left, lineY + dy, shown.right, bottom)) {
+                canvas.translate(0f, dy)
+                if (android.os.Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated) {
+                    val cache = preview?.takeIf { it.valid } ?: SpacePreview(width, height, ::drawSource).also { preview = it }
+                    cache.draw(canvas)
+                } else drawSource(canvas)
+            }
+            canvas.restore()
+            brush.style = Paint.Style.FILL
+            brush.color = PagePaper.argb(plan.page.paperColor)
+            canvas.drawRect(shown.left, lineY, shown.right, lineY + dy, brush)
+            brush.color = 0x240eaa98
+            canvas.drawRect(shown.left, lineY, shown.right, lineY + dy, brush)
+        }
+        brush.style = Paint.Style.STROKE
+        for (i in 0..if (dy > 0f) 1 else 0) {
+            val y = lineY + i * dy
+            brush.strokeWidth = 3.5f * density; brush.color = Color.WHITE
+            canvas.drawLine(shown.left, y, shown.right, y, brush)
+            brush.strokeWidth = 2f * density; brush.color = color
+            canvas.drawLine(shown.left, y, shown.right, y, brush)
+        }
+        brush.style = Paint.Style.FILL
+        canvas.drawCircle(handleX, lineY, 13f * density, brush)
+        brush.color = Color.WHITE; brush.strokeWidth = 1.8f * density
+        for (sign in listOf(-1f, 1f)) {
+            val y = lineY + sign * 6f * density
+            canvas.drawLine(handleX - 4f * density, lineY + sign * 2f * density, handleX, y, brush)
+            canvas.drawLine(handleX + 4f * density, lineY + sign * 2f * density, handleX, y, brush)
+        }
+        canvas.restore()
+    }
+}

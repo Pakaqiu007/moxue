@@ -18,7 +18,9 @@ internal class QuestionPictures(private val dir:File) {
     fun referenced(sessions:JSONArray):Set<String> = buildSet {
         for (session in sessions.items()) for (m in session.optJSONArray("messages")?.items().orEmpty()) {
             val id=m.optString("pictureId")
-            if(m.optString("role")=="user" && m.optBoolean("attached") && handle.matches(id)) add(id)
+            val isQuestion=m.optString("role")=="user" && m.optBoolean("attached")
+            val isIllustration=m.optString("role")=="assistant" && m.optBoolean("illustration")
+            if((isQuestion||isIllustration)&&handle.matches(id))add(id)
         }
     }
 

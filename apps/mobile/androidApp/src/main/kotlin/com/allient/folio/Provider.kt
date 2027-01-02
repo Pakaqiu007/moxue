@@ -114,14 +114,14 @@ internal enum class ThinkingEffort(val key: String, val label: String) {
 
         /**
          * Resolves the effective effort (`"off"`, `"low"`, `"medium"`, `"high"`) for a request.
-         * Under [Auto]: `CHECK` and `SOLVE` use `"medium"` for thorough arithmetic verification,
-         * while quick scans / `HINT` / `VISUAL` / `NEXT_STEP` use `"off"` for low latency.
+         * Under [Auto]: `CHECK`, `NEXT_STEP` and `SOLVE` use `"medium"` for thorough arithmetic verification,
+         * while quick scans / `HINT` / `VISUAL` use `"off"` for low latency.
          */
         fun resolveEffective(raw: String?, inkCoach: Boolean, coachAction: String): String {
             val preset = fromRaw(raw)
             if (preset != Auto) return preset.key
             val action = coachAction.trim().uppercase()
-            if (inkCoach && (action == InkAction.CHECK.name || action == InkAction.SOLVE.name)) {
+            if (inkCoach && (action == InkAction.CHECK.name || action == InkAction.SOLVE.name || action == InkAction.NEXT_STEP.name)) {
                 return MEDIUM
             }
             return OFF
@@ -178,12 +178,17 @@ internal enum class ThinkingEffort(val key: String, val label: String) {
                     }
                 }
                 if (!stripThinkingParams) {
-                    val ds = when {
-                        preset == Off -> "disabled"
-                        preset != Auto || customEffort != null -> "enabled"
-                        else -> null
+                    // DeepSeek's chat endpoint enables thinking by default. Use the
+                    // requested level for chat; a quick scan always goes through the branch above.
+                    return when {
+                        preset == Off -> ProviderThinkingPlan(deepseekThinking = "disabled")
+                        preset == Auto && customEffort == null -> ProviderThinkingPlan()
+                        else -> ProviderThinkingPlan(chatReasoningEffort = when {
+                            trimmed.equals("max", ignoreCase = true) -> "max"
+                            effectiveEffort == MEDIUM -> HIGH
+                            else -> effectiveEffort
+                        })
                     }
-                    return ProviderThinkingPlan(deepseekThinking = ds)
                 }
                 return ProviderThinkingPlan()
             }
@@ -202,8 +207,9 @@ internal enum class ThinkingEffort(val key: String, val label: String) {
         fun isUnsupportedThinkingError(code: Int, errorBody: String): Boolean {
             if (code != 400 && code != 422) return false
             val lower = errorBody.lowercase()
-            return lower.contains("reasoning_effort") || lower.contains("reasoning") ||
-                lower.contains("thinking") || lower.contains("unsupported") || lower.contains("unknown parameter")
+            return ("reasoning" in lower || "thinking" in lower) &&
+                listOf("unsupported","not supported","does not support","unknown","unrecognized",
+                    "invalid","not allowed","不支持","未知参数").any { it in lower }
         }
 
         /** Reads the normalized preset from a model profile JSON. */
@@ -235,6 +241,7 @@ internal fun profileFor(source:String)=jo("source" to source,
 internal fun JSONObject.acceptsCoachImages() = optBoolean("vision") &&
     !(optString("source") == "DeepSeek" && optString("model").trim() == "deepseek-v4-pro")
 internal fun JSONObject.publicProfile()=jo("model" to optString("model"),"vision" to acceptsCoachImages(),
+    "imageGeneration" to canDrawIllustration(),
     "ready" to (optString("model").isNotBlank() && (optString("key").isNotBlank()||optString("account").isNotBlank())))
 
 internal interface TeachingProvider {
@@ -242,7 +249,9 @@ internal interface TeachingProvider {
     fun stream(input:JSONObject,delta:(String)->Unit)
     fun stop()
 }
-internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVault?):TeachingProvider {
+internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVault?,
+                             private val allowParameterRetry: Boolean = true,
+                             private val coachFinish: ((String, Int) -> Unit)? = null):TeachingProvider {
     private val source=cfg.getString("source")
     private val plan=source=="ChatGPT"
     private val responses=plan||source=="OpenAI"
@@ -277,7 +286,10 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
             if(s.length>remaining)throw ModelFailure("提问超出上下文字符上限")
             remaining-=s.length
             require(m.getString("role") in listOf("user","assistant"))
-            selected.add(m)
+            // Adding the image turns content into an array. Never mutate the
+            // stored dialogue: a parameter retry must rebuild the same prompt exactly once.
+            selected.add(if (selected.isEmpty() && input.optString("image").isNotEmpty())
+                JSONObject(m, m.keys().asSequence().toList().toTypedArray()) else m)
         }
         selected.reversed().forEach { msgs.put(it) }
         val image=input.optString("image")
@@ -322,7 +334,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
         if(stopped)return
         val url=base+if(responses)"/responses" else "/chat/completions"
 
-        fun executeAttempt(body: JSONObject, notifyDispatch: Boolean): Pair<Int, String> {
+        fun executeAttempt(body: JSONObject): Pair<Int, String> {
             val payload = body.toString()
             val http=connect(url,token,payload,onOpen={
                 connection=it
@@ -331,7 +343,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
                     // Never let the HTTP implementation buffer and replay a submitted image.
                     it.setFixedLengthStreamingMode(payload.toByteArray().size)
                     it.connect()
-                    if (notifyDispatch) dispatch()
+                    dispatch()
                 }
             })
             try{
@@ -341,7 +353,7 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
                     return code to errText
                 }
                 if(coach){
-                    http.inputStream.bufferedReader().use { reader -> delta(CoachWire.read(reader,responses)) }
+                    http.inputStream.bufferedReader().use { reader -> delta(CoachWire.readAction(reader,responses,InkAction.entries.firstOrNull { it.name == input.optString("coachAction") },coachFinish)) }
                     return code to ""
                 }
                 http.inputStream.bufferedReader().use { reader -> readEvents(reader,delta) }
@@ -349,11 +361,12 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
             }finally{http.disconnect();connection=null}
         }
 
-        var (code, errText) = executeAttempt(initialBody, notifyDispatch = true)
-        if (code !in 200..299 && hasThinkingParam && !stopped && ThinkingEffort.isUnsupportedThinkingError(code, errText)) {
+        var (code, errText) = executeAttempt(initialBody)
+        if (code !in 200..299 && hasThinkingParam && !stopped && allowParameterRetry &&
+            ThinkingEffort.isUnsupportedThinkingError(code, errText)) {
             // Auto-retry ONCE cleanly without thinking/reasoning params so third-party OpenAI-compatible proxies never break.
             val fallbackBody = requestBody(input, stripThinkingParams = true)
-            val retried = executeAttempt(fallbackBody, notifyDispatch = false)
+            val retried = executeAttempt(fallbackBody)
             code = retried.first
             errText = retried.second
         }
@@ -361,7 +374,8 @@ internal class RemoteTeacher(private val cfg:JSONObject,private val vault:InkVau
             if (coach) {
                 when (code) {
                     408,504 -> throw CoachFailure(InkError.TIMEOUT)
-                    429,in 500..599 -> throw CoachFailure(InkError.PROVIDER_BUSY)
+                    429 -> throw CoachFailure(InkError.RATE_LIMIT)
+                    in 500..599 -> throw CoachFailure(InkError.PROVIDER_BUSY)
                     else -> throw CoachFailure(InkError.PROVIDER_CONFIG)
                 }
             }

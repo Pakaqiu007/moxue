@@ -43,7 +43,8 @@ internal class CompletedInkPageCache {
 
     fun draw(canvas: Canvas, page: NotebookPage, contentRevision: Long, w: Int, h: Int, scale: Float,
              images: Map<String, Bitmap>, filesDir: File, ink: JetpackInkEngine, activeLayerId: String,
-             live: (Canvas) -> Unit, unbounded: Boolean = false, visible: android.graphics.RectF? = null) {
+             live: (Canvas) -> Unit, unbounded: Boolean = false, visible: android.graphics.RectF? = null,
+             magnifying: Boolean = false) {
         // While a pinch is on, the view is not given: the window stays and the picture is only scaled.
         val culling = unbounded && page.strokes.size >= CULL_MIN_STROKES && (visible != null || window != null)
         val nextWindow = if (!culling) null else if (visible != null) recordingWindow(visible, window) else window
@@ -61,15 +62,15 @@ internal class CompletedInkPageCache {
                 }
             }
             window = nextWindow
-            val dimensionsChanged = width != w || height != h || zoom != scale || nextExtent != extent
+            val dimensionsChanged = width != w || height != h || nextExtent != extent
             extent = nextExtent
             val next = mutableListOf<RenderNode?>()
             val used = mutableSetOf<String>()
-            fun record(key: String, source: Any, draw: (Canvas) -> Unit) {
+            fun record(key: String, source: Any, scaleSensitive: Boolean = false, draw: (Canvas) -> Unit) {
                 used += key
                 val previous = blocks[key]
                 val node = previous?.node ?: RenderNode("Folio $key")
-                if (dimensionsChanged || previous?.source != source || !node.hasDisplayList()) {
+                if (dimensionsChanged || (scaleSensitive && zoom != scale) || previous?.source != source || !node.hasDisplayList()) {
                     node.setPosition(extent)
                     val recording = node.beginRecording(extent.width(), extent.height())
                     try { recording.translate(-extent.left.toFloat(), -extent.top.toFloat()); draw(recording) } finally { node.endRecording() }
@@ -80,7 +81,7 @@ internal class CompletedInkPageCache {
             // The whole recording runs on the main thread: a page of very dense spray is drawn lighter past a dab budget.
             ink.sprayDabBudget = SPRAY_DAB_BUDGET
             try {
-            record("paper", page.template to page.paperColor) { target ->
+            record("paper", Triple(page.template, page.paperColor, page.gaps)) { target ->
                 NotebookRenderer.drawPage(target, page.copy(layers = emptyList(), strokes = emptyList(), texts = emptyList(), images = emptyList(), blocks = emptyList()), w, h, filesDir, allowImageDecode = false)
             }
             // HWUI can quantize subpixel Ink outlines to isolated opaque pixels.
@@ -107,13 +108,13 @@ internal class CompletedInkPageCache {
                     .map { strokeScreenSize(it, w.toFloat(), h.toFloat(), scale) }, FULL_DETAIL_MAX)
                 layerStrokes.chunked(32).forEachIndexed { index, strokes ->
                     if (window == null) {
-                        record("${layer.id}/ink/$index", strokes) { target ->
+                        record("${layer.id}/ink/$index", strokes, scaleSensitive = true) { target ->
                             for (stroke in strokes) drawPen(target, stroke)
                         }
                     } else {
                         // Only the ink in the window, and ink too small to see is left out or drawn simply: nothing else is worth the time.
                         val near = strokes.filter { strokeInView(it, extent, w.toFloat(), h.toFloat()) && strokeScreenSize(it, w.toFloat(), h.toFloat(), scale) >= INVISIBLE_PIXELS }
-                        if (near.isNotEmpty()) record("${layer.id}/ink/$index", Triple(near, extent, cutoff)) { target ->
+                        if (near.isNotEmpty()) record("${layer.id}/ink/$index", Triple(near, extent, cutoff), scaleSensitive = true) { target ->
                             for (stroke in near) {
                                 if (strokeScreenSize(stroke, w.toFloat(), h.toFloat(), scale) < cutoff) SimpleInk.draw(target, stroke, w.toFloat(), h.toFloat(), scale)
                                 else drawPen(target, stroke)
@@ -137,11 +138,13 @@ internal class CompletedInkPageCache {
             layerScale = if (unbounded) scale else minOf(scale, 1f)
             layerLeft = kotlin.math.floor(extent.left * layerScale).toInt(); layerTop = kotlin.math.floor(extent.top * layerScale).toInt()
             val layerWidth = kotlin.math.ceil(extent.right * layerScale).toInt() - layerLeft; val layerHeight = kotlin.math.ceil(extent.bottom * layerScale).toInt() - layerTop
-            layers = if (scale > 1.01f || (unbounded && (layerWidth > MAX_LAYER_SIDE || layerHeight > MAX_LAYER_SIDE ||
+            layers = if (scale > 1.01f || (page.gaps.isNotEmpty() && layerHeight > MAX_LAYER_SIDE) || (unbounded && (layerWidth > MAX_LAYER_SIDE || layerHeight > MAX_LAYER_SIDE ||
                     layerWidth.toLong() * layerHeight > (if (window != null) 5L else 2L) * w * h))) emptyList()
                 else flatten(next, layerWidth, layerHeight)
         }
-        if (layers.isEmpty()) { for (node in commands) if (node == null) live(canvas) else canvas.drawRenderNode(node); return }
+        // Zooming into a flattened 50% texture blurs text and PDF pictures. Replay the retained
+        // commands at the live transform instead. They keep their existing source bitmaps.
+        if (layers.isEmpty() || magnifying) { for (node in commands) if (node == null) live(canvas) else canvas.drawRenderNode(node); return }
         for (node in layers) if (node == null) live(canvas) else {
             canvas.save(); canvas.scale(1f / layerScale, 1f / layerScale); canvas.translate(layerLeft.toFloat(), layerTop.toFloat())
             canvas.drawRenderNode(node); canvas.restore()

@@ -28,13 +28,26 @@ internal fun DocumentTabs(
     onSelect: (String) -> Unit, onClose: (String) -> Unit, onHideTabs: () -> Unit, onCloseOthers: () -> Unit,
     /** The reader keeps 32 dp (its layout bands depend on it); notebooks use 40 dp for an easier close button. */
     height: androidx.compose.ui.unit.Dp = 32.dp,
+    split: TabSplitState? = null,
 ) {
     if (tabs.isEmpty()) return
     var showList by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(currentId, tabs.map { it.id }) {
         val index = tabs.indexOfFirst { it.id == currentId }
-        if (index >= 0) listState.animateScrollToItem(index)
+        if (index >= 0) {
+            if (split == null) listState.animateScrollToItem(index)
+            else {
+                // Closing a sibling must not start a fling underneath a finger that
+                // is about to pull the current tab into one of the split panes.
+                val layout = listState.layoutInfo
+                val visible = layout.visibleItemsInfo.firstOrNull { it.key == currentId }
+                if (visible == null || visible.offset < layout.viewportStartOffset ||
+                    visible.offset + visible.size > layout.viewportEndOffset) {
+                    listState.scrollToItem(index)
+                }
+            }
+        }
     }
     // Browser-style strip: flat tabs with rounded top corners; the active tab takes the surface colour
     // so it joins the toolbar below. Close buttons keep Compose's expanded minimum touch target.
@@ -42,7 +55,14 @@ internal fun DocumentTabs(
     val tabShape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
     // Unfocused tabs: a clear grey between the bar and the white active tab, in any theme.
     val inactiveTab = androidx.compose.ui.graphics.lerp(colors.surface, colors.onSurface, 0.16f)
-    Row(Modifier.fillMaxWidth().height(height).background(colors.surfaceVariant).padding(start = 6.dp, end = 6.dp, top = 3.dp), verticalAlignment = Alignment.Bottom) {
+    // In immersive mode a downward swipe from the old 21.5dp centre can reveal the
+    // notification shade. Keep the title and its grab point below the reserved edge.
+    val edge = if (split == null) 0.dp else maxOf(
+        WindowInsets.mandatorySystemGestures.asPaddingValues().calculateTopPadding(),
+        WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding())
+    val liftRoom = (edge + 7.dp - (height + 3.dp) / 2).coerceAtLeast(0.dp)
+    Row(Modifier.fillMaxWidth().height(height + liftRoom).background(colors.surfaceVariant)
+        .padding(start = 6.dp, end = 6.dp, top = 3.dp + liftRoom), verticalAlignment = Alignment.Bottom) {
         androidx.compose.foundation.lazy.LazyRow(Modifier.weight(1f).fillMaxHeight().testTag("$tagPrefix-tabs"), state = listState,
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
             items(tabs.size, key = { tabs[it].id }) { index ->
@@ -50,7 +70,8 @@ internal fun DocumentTabs(
                 val active = book.id == currentId
                 val switchDescription = stringResource(R.string.tools_tab_switch, book.title)
                 val closeDescription = stringResource(R.string.tools_close_named, book.title)
-                Row(Modifier.width(200.dp).fillMaxHeight().clip(tabShape).background(if (active) colors.surface else inactiveTab),
+                Row(Modifier.width(200.dp).fillMaxHeight().pullNotebookTab(book, split)
+                    .clip(tabShape).background(if (active) colors.surface else inactiveTab),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Tab) { onSelect(book.id) }
                         .testTag("$tagPrefix-tab-${book.id}").semantics { selected = active; contentDescription = switchDescription }.padding(start = 14.dp), contentAlignment = Alignment.CenterStart) {
@@ -64,6 +85,7 @@ internal fun DocumentTabs(
             }
         }
         Spacer(Modifier.width(3.dp))
+        if (split != null) TabSplitButtons(split)
         Box(Modifier.fillMaxHeight()) {
         val listDescription = pluralStringResource(R.plurals.tools_tab_list, tabs.size, listTitle, tabs.size)
         Row(Modifier.fillMaxHeight().clip(tabShape).background(inactiveTab).clickable { showList = true }

@@ -378,133 +378,113 @@ class SkydiveVerificationTest {
                 viewRef = activeCanvas(act)
             }
 
+            val stableRect = requireNotNull(viewRef.coachPainter?.currentScene?.items?.firstOrNull()?.docNoteRect)
             fun measureAtZoom(zoomLevel: Float, label: String): Triple<Float, Float, Float> {
+                // At 200% the equation and card together are wider than a tablet. Centre each
+                // measurement independently at the SAME zoom. Only measure unoccluded paper.
                 var canvasRect = Rect()
-                var expectedAnchorScreen = Pair(0f, 0f)
+                lateinit var equation: RectF
                 scenario.onActivity { act ->
                     val v = activeCanvas(act)
                     v.setZoom(zoomLevel)
-                    v.panToFraction(0.45f, 0.36f)
-                    val xy = IntArray(2).also { v.getLocationInWindow(it) }
-                    canvasRect = Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height)
-                    // Expected screen position of the center of the handwritten equation box [0.11..0.50, 0.29..0.39]
-                    val scr = v.onScreen(RectF(0.11f, 0.29f, 0.50f, 0.39f))
-                    expectedAnchorScreen = Pair(scr.centerX() - xy[0], scr.centerY() - xy[1])
+                    v.panToFraction(.30f, .34f)
+                    val xy = IntArray(2).also(v::getLocationInWindow)
+                    canvasRect.set(xy[0],xy[1],xy[0]+v.width,xy[1]+v.height)
+                    equation = v.onScreen(RectF(.11f,.29f,.49f,.39f)).apply {
+                        offset(-xy[0].toFloat(),-xy[1].toFloat())
+                    }
+                }
+                Thread.sleep(350)
+                fun pixels(b: Bitmap) = IntArray(b.width * b.height).also {
+                    b.getPixels(it,0,b.width,0,0,b.width,b.height)
+                }
+                val width = canvasRect.width()
+                val height = canvasRect.height()
+                val hand = copyWindowFrame(window,canvasRect)
+                val black = try { pixels(hand) } finally { hand.recycle() }
+                var handMin = height
+                var handMax = -1
+                for (y in max(0,equation.top.toInt())..min(height-1,equation.bottom.toInt())) {
+                    for (x in max(0,equation.left.toInt())..min(width-1,equation.right.toInt())) {
+                        val c = black[y*width+x]
+                        if (Color.red(c)<55 && Color.green(c)<55 && Color.blue(c)<55) {
+                            handMin=min(handMin,y); handMax=max(handMax,y)
+                            break
+                        }
+                    }
+                }
+                check(handMin < handMax) { "Handwriting missing at $label%" }
+                scenario.onActivity { act ->
+                    activeCanvas(act).panToFraction(stableRect.centerX,stableRect.centerY)
                 }
                 Thread.sleep(450)
-                val fullShot = saveShot("${prefix}_zoom_${label}")
-                fullShot.recycle()
-
-                val crop = copyWindowFrame(window, canvasRect)
-                try {
-                    // Measure black handwriting pixel height (R<55, G<55, B<55, low saturation)
-                    // inside a tight search box around the expected equation screen region
-                    var handMinY = Int.MAX_VALUE
-                    var handMaxY = Int.MIN_VALUE
-                    // Measure green/sage AI annotation text/bubble pixel height (G > R + 18 && G > B + 6 && G < 210)
-                    var annMinY = Int.MAX_VALUE
-                    var annMaxY = Int.MIN_VALUE
-                    // Measure circle center around expectedAnchorScreen for anchor drift
-                    var circleMinX = Int.MAX_VALUE
-                    var circleMaxX = Int.MIN_VALUE
-                    var circleMinY = Int.MAX_VALUE
-                    var circleMaxY = Int.MIN_VALUE
-
-                    val eqExpectedBox = RectF()
-                    scenario.onActivity { act ->
-                        val v = activeCanvas(act)
-                        val xy = IntArray(2).also { v.getLocationInWindow(it) }
-                        val s = v.onScreen(RectF(0.10f, 0.28f, 0.52f, 0.40f))
-                        eqExpectedBox.set(s.left - xy[0], s.top - xy[1], s.right - xy[0], s.bottom - xy[1])
+                saveShot("${prefix}_zoom_${label}").recycle()
+                val reference = Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+                lateinit var frame: RectF
+                scenario.onActivity { act ->
+                    val v = activeCanvas(act)
+                    val painter = requireNotNull(v.coachPainter)
+                    assertEquals("zoom $label",zoomLevel,v.zoom,.002f)
+                    assertEquals("The page layout moved at $label%",stableRect,painter.currentScene?.items?.firstOrNull()?.docNoteRect)
+                    val paper = v.onScreen(RectF(0f,0f,1f,1f)).apply {
+                        offset(-canvasRect.left.toFloat(),-canvasRect.top.toFloat())
                     }
-
-                    val searchTop = max(80, (eqExpectedBox.top - 80).toInt())
-                    val searchBottom = min(crop.height - 80, (eqExpectedBox.bottom + 80).toInt())
-                    val eqLeft = max(0, eqExpectedBox.left.toInt())
-                    val eqRight = min(crop.width - 1, eqExpectedBox.right.toInt())
-                    val eqTop = max(0, eqExpectedBox.top.toInt())
-                    val eqBottom = min(crop.height - 1, eqExpectedBox.bottom.toInt())
-
-                    for (y in eqTop..eqBottom) {
-                        for (x in eqLeft..eqRight) {
-                            val c = crop.getPixel(x, y)
-                            val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
-                            if (r < 55 && g < 55 && b < 55) {
-                                if (y < handMinY) handMinY = y
-                                if (y > handMaxY) handMaxY = y
-                            }
-                        }
-                    }
-
-                    // Search annotation note bubble to the right of eqExpectedBox (sage/green ink text inside bubble)
-                    val noteSearchLeft = min(crop.width - 1, eqRight + 4)
-                    val noteSearchRight = crop.width - 10
-                    for (y in searchTop..searchBottom) {
-                        for (x in noteSearchLeft..noteSearchRight) {
-                            val c = crop.getPixel(x, y)
-                            val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
-                            // SageText color is greenish dark ink (g > r + 15, g < 180)
-                            if (g > r + 15 && g >= b && g < 185) {
-                                if (y < annMinY) annMinY = y
-                                if (y > annMaxY) annMaxY = y
-                            }
-                        }
-                    }
-
-                    // Circle mark around equation box (sage/green stroke around eqExpectedBox)
-                    val cPad = (40f * zoomLevel).toInt().coerceAtLeast(18)
-                    val cLeft = max(0, eqLeft - cPad)
-                    val cRight = min(crop.width - 1, eqRight + cPad)
-                    val cTop = max(80, eqTop - cPad)
-                    val cBottom = min(crop.height - 80, eqBottom + cPad)
-                    for (y in cTop..cBottom) {
-                        for (x in cLeft..cRight) {
-                            val c = crop.getPixel(x, y)
-                            val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
-                            if (g > r + 18 && g >= b && g < 190) {
-                                if (x < circleMinX) circleMinX = x
-                                if (x > circleMaxX) circleMaxX = x
-                                if (y < circleMinY) circleMinY = y
-                                if (y > circleMaxY) circleMaxY = y
-                            }
-                        }
-                    }
-
-                    // Exact anchor drift: compare expected frozen docNoteRect top/bottom/left vs actual rendered bubble border pixels!
-                    var expectedNoteLocal: RectF? = null
-                    scenario.onActivity { act ->
-                        val v = activeCanvas(act)
-                        val xy = IntArray(2).also { v.getLocationInWindow(it) }
-                        val frozenItem = v.coachPainter?.currentScene?.items?.firstOrNull()
-                        if (frozenItem != null) {
-                            val nr = frozenItem.docNoteRect
-                            val scr = v.onScreen(RectF(nr.left, nr.top, nr.right, nr.bottom))
-                            expectedNoteLocal = RectF(scr.left - xy[0], scr.top - xy[1], scr.right - xy[0], scr.bottom - xy[1])
-                        }
-                    }
-
-                    var anchorErr = -1f
-                    val expNote = expectedNoteLocal
-                    if (expNote != null && annMaxY > annMinY) {
-                        val topErr = abs(annMinY - expNote.top)
-                        val botErr = abs(annMaxY - expNote.bottom)
-                        // Note: annMinY/annMaxY include the 1.2*REF_DP border half-stroke (~1px), so measure bubble center Y drift!
-                        val actualMidY = (annMinY + annMaxY) * 0.5f
-                        val expectedMidY = (expNote.top + expNote.bottom) * 0.5f
-                        anchorErr = abs(actualMidY - expectedMidY)
-                        if (anchorErr > maxAnchorErrPx) maxAnchorErrPx = anchorErr
-                        logMetric("C_ANCHOR_$label", "expectedNote=$expNote actualAnnY=[$annMinY..$annMaxY] midYErrPx=${"%.2f".format(anchorErr)} topErr=${"%.2f".format(topErr)} botErr=${"%.2f".format(botErr)}")
-                    }
-
-                    val handH = if (handMaxY > handMinY) (handMaxY - handMinY + 1).toFloat() else 0f
-                    val annH = if (annMaxY > annMinY) (annMaxY - annMinY + 1).toFloat() else 0f
-                    val ratio = if (handH > 0f) annH / handH else 0f
-
-                    logMetric("C_ZOOM_$label", "zoom=$zoomLevel handPxH=${"%.1f".format(handH)} annPxH=${"%.1f".format(annH)} ratio=${"%.4f".format(ratio)} anchorDriftPx=${"%.2f".format(anchorErr)}")
-                    return Triple(handH, annH, ratio)
-                } finally {
-                    crop.recycle()
+                    frame = RectF(paper.left + stableRect.left*paper.width(),paper.top + stableRect.top*paper.height(),
+                        paper.left + stableRect.right*paper.width(),paper.top + stableRect.bottom*paper.height())
+                    assertTrue("The entire annotation must be visible at $label%: $frame",
+                        frame.left>=0f && frame.top>=0f && frame.right<=width && frame.bottom<=height)
+                    // Independent document projection. No screen bits are used as reference.
+                    val c = Canvas(reference)
+                    c.drawColor(Color.WHITE)
+                    c.translate(paper.left,paper.top)
+                    painter.draw(c,paper.width(),paper.height(),1f,v)
                 }
+                val expected = try { pixels(reference) } finally { reference.recycle() }
+                val actualFrame = copyWindowFrame(window,canvasRect)
+                val actual = try { pixels(actualFrame) } finally { actualFrame.recycle() }
+                fun ink(c: Int) = Color.green(c) > Color.red(c)+15 && Color.green(c) >= Color.blue(c) && Color.green(c) < 195
+                val left=max(6,frame.left.toInt()-4)
+                val right=min(width-7,frame.right.toInt()+4)
+                val top=max(6,frame.top.toInt()-4)
+                val bottom=min(height-7,frame.bottom.toInt()+4)
+                // Match the shapes of the glyphs and marks in both directions. A fixed
+                // search strip or a frame-edge test misses tall cards and borderless notes.
+                val mask = BooleanArray(actual.size)
+                val marks = ArrayList<Int>()
+                var first = height
+                var last = -1
+                var hits = 0
+                for (y in top..bottom) for (x in left..right) {
+                    val i=y*width+x
+                    if (ink(expected[i])) marks.add(i)
+                    if (ink(actual[i])) {
+                        mask[i]=true
+                        first=min(first,y); last=max(last,y)
+                        hits++
+                    }
+                }
+                val indices=marks.toIntArray()
+                check(hits>60 && indices.size>60) { "Missing rendered annotation at $label%" }
+                var matched = -1
+                var anchorErr = Float.MAX_VALUE
+                for (dy in -5..5) for (dx in -5..5) {
+                    val offset=dy*width+dx
+                    var same=0
+                    for (i in indices) if (mask[i+offset]) same++
+                    val drift=hypot(dx.toFloat(),dy.toFloat())
+                    if (same>matched || (same==matched && drift<anchorErr)) {
+                        matched=same; anchorErr=drift
+                    }
+                }
+                val similarity=2f*matched/(indices.size+hits)
+                maxAnchorErrPx=max(maxAnchorErrPx,anchorErr)
+                logMetric("C_ANCHOR_$label","visible=$frame actualY=[$first..$last] projectedInk=${indices.size} actualInk=$hits dice=$similarity driftPx=$anchorErr")
+                assertTrue("Insufficient correspondence to the projected note: $similarity",similarity>.72f)
+                val handH=(handMax-handMin+1).toFloat()
+                val annH=(last-first+1).toFloat()
+                val ratio=annH/handH
+                logMetric("C_ZOOM_$label", "zoom=$zoomLevel handPxH=$handH annPxH=$annH ratio=$ratio anchorDriftPx=$anchorErr")
+                return Triple(handH, annH, ratio)
             }
 
             val (_, _, r50) = measureAtZoom(0.5f, "50")
@@ -531,7 +511,7 @@ class SkydiveVerificationTest {
             scenario.onActivity { act ->
                 val v = activeCanvas(act)
                 v.setZoom(1.0f)
-                v.panToFraction(0.45f, 0.36f)
+                v.panToFraction((stableRect.left+.43f)*.5f,(stableRect.centerY+.34f)*.5f)
             }
             Thread.sleep(250)
             var canvasRect = Rect()
@@ -607,6 +587,7 @@ class SkydiveVerificationTest {
             scenario.onActivity { act ->
                 val v = activeCanvas(act)
                 v.setZoom(1.6f)
+                v.panToFraction(stableRect.centerX,stableRect.centerY)
                 strokesBeforeContinue = v.strokes.size
                 injectStylusStroke(act, v, 0.70f)
                 strokesAfterContinue = v.strokes.size
@@ -786,7 +767,13 @@ class SkydiveVerificationTest {
                 waitForTag("coach-hint-level-1", 10_000)
                 Thread.sleep(450)
                 for ((z, lbl) in listOf(0.5f to "50", 1.0f to "100", 2.0f to "200")) {
-                    scenario.onActivity { act -> activeCanvas(act).apply { setZoom(z); panToFraction(0.45f, 0.35f) } }
+                    scenario.onActivity { act ->
+                        val v = activeCanvas(act)
+                        val old = requireNotNull(v.coachPainter?.currentScene?.items?.firstOrNull()?.docNoteRect)
+                        v.setZoom(z)
+                        v.panToFraction(old.centerX, old.centerY)
+                        assertEquals("PDF frozen anchor",old,v.coachPainter?.currentScene?.items?.firstOrNull()?.docNoteRect)
+                    }
                     Thread.sleep(300)
                     assertNotNull("PDF annotation active at $lbl%", findByTag("coach-hint-level-1"))
                 }

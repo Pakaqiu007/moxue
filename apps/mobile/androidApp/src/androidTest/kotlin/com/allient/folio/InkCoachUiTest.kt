@@ -464,6 +464,7 @@ class InkCoachUiTest {
                     viewBounds = Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height)
                 }
                 Thread.sleep(500)
+                captureEvidence("coach_hint_4level_after_zoom")
                 waitForTag("coach-hint-level-4")
                 assertEquals(1, calls.get())
                 val afterNote = listOf(
@@ -568,6 +569,15 @@ class InkCoachUiTest {
                 val saved = memories.firstOrNull { "去括号法则" in it.topics }
                 assertNotNull("Archived card must be stored in learning.db", saved)
                 archivedIds += saved!!.cardId
+                LearningStore(ctx).use { db ->
+                    val card = db.handle(jo("type" to "readCard","id" to saved.cardId)).getJSONObject("card")
+                    val shot = card.getJSONArray("images").getJSONObject(0)
+                    assertTrue(shot.getBoolean("back"))
+                    assertTrue(shot.getString("src").startsWith("data:image/jpeg;base64,"))
+                    val origin = card.getJSONObject("origin")
+                    assertEquals(4, origin.getJSONArray("area").length())
+                    assertEquals(1, origin.getJSONArray("steps").length())
+                }
 
                 tapTag("coach-similar-btn")
                 fun evalJs(expr: String): Boolean {
@@ -594,6 +604,11 @@ class InkCoachUiTest {
 
                 // Jump back into notebook handwriting via PracticeDraft & writeback outcome
                 assertTrue(evalJs("Array.from(document.querySelectorAll('.practice-card button')).some(b => b.textContent.includes('写入笔记手写') && (b.click(), true))"))
+                waitForTag("coach-practice-banner")
+                tapTag("coach-check-btn")
+                waitForTag("coach-preview-image")
+                waitForText("若带上其他笔记")
+                tapTag("coach-preview-cancel")
                 waitForTag("coach-practice-banner")
                 tapTag("coach-practice-done-btn")
                 assertTrue(evalJs("document.querySelector('.practice-card')?.textContent.includes('已掌握')"))
@@ -1183,6 +1198,47 @@ class InkCoachUiTest {
         }
     }
 
+    @Test fun switchingQuestionNeverPostsThePreviousPractice() {
+        val state = InkCoachState(ctx, ctx.getSharedPreferences("editor", Context.MODE_PRIVATE))
+        state.confirmBeforeSend = false
+        val item = PracticeItem("已知 A 与 D 相似，求参数 x,y","比较迹","联立行列式")
+        val p = ActivePractice("first","相似矩阵",item,"a","p","qid",InkRect(.05f,.26f,.95f,.96f))
+        state.bindPractice(p)
+        assertEquals(p,state.currentPractice())
+        assertTrue(state.needsPreview())
+        state.syncTarget("a","p",true)
+        assertNull(state.currentPractice())
+        assertFalse(state.hasStem())
+        state.syncTarget("a","p",false)
+        assertEquals(p,state.currentPractice())
+        assertEquals(p.questionId,state.questionId)
+        assertEquals(item.question,state.stemText)
+        state.setArea(InkRect(.1f,.3f,.9f,.6f),practiceAnswer = true)
+        val adjusted = requireNotNull(state.currentPractice())
+        assertEquals(p.id, adjusted.id)
+        assertTrue(state.needsPreview())
+        assertNotEquals(p.questionId,adjusted.questionId)
+        state.syncTarget("a","another",false)
+        assertNull(state.currentPractice())
+        state.syncTarget("a","p",false)
+        assertEquals(adjusted,state.currentPractice())
+        state.setTextStem("求二重积分")
+        assertNull(state.currentPractice())
+        assertFalse(state.needsPreview())
+        state.setArea(InkRect(.01f,.05f,.78f,.6f))
+        assertNull(state.currentPractice())
+        assertEquals("求二重积分",state.stemText)
+        state.syncTarget("a","another",false)
+        state.syncTarget("a","p",false)
+        assertNull(state.currentPractice())
+        assertFalse(state.hasStem())
+        state.bindPractice(p)
+        state.setArea(InkRect(.01f,.05f,.78f,.6f))
+        assertNull(state.currentPractice())
+        assertFalse(state.hasStem())
+        assertFalse(state.needsPreview())
+    }
+
     @Test fun malformedReplyIsVisibleAndCanRetry() {
         val calls = AtomicInteger()
         InkCoachHooks.tutorTransportFactory = {
@@ -1198,6 +1254,7 @@ class InkCoachUiTest {
             assertEquals(1,calls.get())
             tapTag("coach-retry-btn")
             waitForText("尚未看到解题步骤")
+            assertNull(findByTag("coach-writeback-btn"))
             assertNull(findByTag("coach-archive-btn"))
             assertNull(findByTag("coach-error-strip"))
             assertEquals(2,calls.get())

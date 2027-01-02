@@ -1,5 +1,7 @@
 import {parse,response} from './protocol.js'
 import clean from 'dompurify'
+import {visualControls} from './visual.js'
+import {drawDiagram} from './diagram.js'
 export function el(tag,parent,text,cls){
  const a=document.createElement(tag);if(text!=null)a.textContent=text
  if(cls)a.className=cls;parent?.append(a);return a
@@ -12,7 +14,10 @@ const clamp=(x,a,b)=>max(a,min(b,x))
 const safeColor=(x,fallback=primary)=>typeof x==='string'&&(/^(?:#[0-9a-f]{3,4}|#[0-9a-f]{6}|#[0-9a-f]{8})$/i.test(x)||/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(x))?x:fallback
 
 export function plot(box,w,save=()=>{}){
+ if(w.renderer==='diagram')return drawDiagram(box,w)
  if(w.renderer==='mindmap')return mindmap(box,w,save)
+ const still=w.presentation==='still'
+ const adjustable=id=>!still&&(!w.adjust?.length||w.adjust.includes(id))
  const r=w.renderer,p=w.state,defaults={},fields={},vars=['x','y','theta','t',...w.controls.map(c=>c.id)]
  const compile=s=>s?parse(s,vars):()=>0
  const F=compile(['polar','parametric','function','surface','washer','integral'].includes(r)?w.expression:null),G=compile(w.xExpr||w.inner),H=compile(w.aux)
@@ -20,49 +25,54 @@ export function plot(box,w,save=()=>{}){
  const start=w.from??(integral||polar||washer||r==='parametric'?0:-4),end=w.to??(integral||washer?2:polar||r==='parametric'?tau:4)
  const scale=clamp(w.scale??(polar?2.5:4),.001,1e4)
  const stage=el('div',box,null,'stage')
- if(custom&&(w.html||'').trim()){
+ if(!still&&custom&&(w.html||'').trim()){
   const root=el('div',stage).attachShadow({mode:'open'})
   const style=el('style',root)
   style.textContent=(w.css||'').split('}').map(s=>/^ *[a-z.][a-z0-9 -]*\{[a-z0-9:#% ;.-]+\s*$/i.test(s)&&!/position|transform|animation|url|filter|shadow|transition|behavior/i.test(s)?s+'}':'').join('')
   el('div',root).innerHTML=clean.sanitize(w.html||'',{ALLOWED_TAGS:['p','span','strong','b','div','small','em','br','sub','sup'],ALLOWED_ATTR:['class']})
  }
  const cv=el('canvas',stage),o=el('output',stage),ctx=cv.getContext('2d')
+ cv.setAttribute('aria-label',w.title)
  cv.width=1200;cv.height=680;ctx.scale(2,2);ctx.lineCap='round';ctx.lineJoin='round';ctx.font='15px system-ui,sans-serif'
  const panel=el('div',box,null,'controls')
  function field(id,label,low,high,value,step=.01,number=false){
-  const row=el('label',panel,label),input=el('input',row),v=el('span',row)
-  input.type=number?'number':'range';input.min=low;input.max=high;input.step=step
   defaults[id]=value;p[id]=clamp(p[id]??value,low,high)
+  if(!adjustable(id))return
+  const row=el('label',panel,label),input=el('input',row),v=el('span',row)
+  input.dataset.param=id
+  input.type=number?'number':'range';input.min=low;input.max=high;input.step=step
   input.oninput=()=>{if(input.value!==''){p[id]=clamp(+input.value,low,high);v.textContent=number?'':fmt(p[id]);draw();save()}}
   fields[id]=()=>{input.value=p[id];v.textContent=number?'':fmt(p[id])}
  }
- const used=[w.expression,w.xExpr,w.aux,w.inner].join(' ').match(/[a-zA-Z]\w*/g)||[]
- const controls=w.controls.filter(c=>custom||used.includes(c.id))
+ const controls=visualControls(w)
  for(const c of controls)field(c.id,c.label||c.id,c.min,c.max,c.value,c.step??.01,c.type==='number')
- if(polar&&!controls.length)field('radiusFactor','极径倍率',.1,3,1,.05)
- if(integral){field('a','下限',-scale,scale,start);field('b','上限',-scale,scale,end);field('n','矩形数',1,300,w.n??12,1)}
- if(r==='matrix')Array.from('abcd').forEach((k,i)=>field(k,k,-10,10,(w.matrix||[1,1,0,1])[i],.1,true))
+ if(polar&&!controls.length)p.radiusFactor=clamp(p.radiusFactor??1,.1,3)
+ if(integral){const extent=max(scale,abs(start),abs(end));field('a','下限',-extent,extent,start);field('b','上限',-extent,extent,end);field('n','矩形数',1,300,w.n??12,1)}
+ if(r==='matrix')Array.from('abcd').forEach((k,i)=>{
+  const n=(w.matrix||[1,1,0,1])[i],extent=max(10,abs(n))
+  field(k,k,-extent,extent,n,.1,true)
+ })
  if(r==='pid'){
   Object.assign(p,{mass:w.mass??1,damping:w.damping??1,stiffness:w.stiffness??1})
   for(const [id,l,d] of [['kp','Kp',3],['ki','Ki',1],['kd','Kd',.5]])field(id,l,0,30,w[id]??d,.05)
-  el('small',panel,p.mass+'y″ + '+p.damping+'y′ + '+p.stiffness+'y = u · 单位阶跃负反馈，步长 5 ms，±2% 调节带')
+  if(!still)el('small',panel,p.mass+'y″ + '+p.damping+'y′ + '+p.stiffness+'y = u · 单位阶跃负反馈，步长 5 ms，±2% 调节带')
  }
 
  // Adaptive animation & control visibility: only show time/play when the visual actually evolves over time.
  const exprHasT=/(?:^|[^a-zA-Z0-9_])t(?![a-zA-Z0-9_])/.test([w.expression,w.xExpr,w.aux,w.inner].join(' '))
  const jsStripped=custom?(w.js||'').replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|'[^']*'|"[^"]*"/g,''):''
  const jsHasT=custom&&/(?:^|[^.\w$])t(?![\w$])/.test(jsStripped)
- const animated=typeof w.animate==='boolean'
-  ?w.animate&&!['integral','geometry','pid','chart'].includes(r)
-  :(polar||r==='parametric'||r==='matrix'||washer||r==='steps'||((r==='function'||surface)&&exprHasT)||(custom&&jsHasT))
+ const evolves=polar||r==='parametric'||r==='matrix'||washer||r==='steps'||((r==='function'||surface)&&exprHasT)||(custom&&jsHasT)
+ const animated=adjustable('time')&&evolves&&w.animate!==false
  const duration=polar?max(.01,end-start):r==='steps'?max(1,w.steps.length-1):custom?max(.01,w.to??10):1
  if(animated)field('time',polar?'θ (rad)':custom?'t (s)':r==='steps'?'步骤':'进度',0,duration,polar?duration*.36:custom?0:duration,r==='steps'?1:duration/1000)
- else p.time=p.time??(custom?0:duration)
+ else p.time=clamp(p.time??(custom?0:duration),0,duration)
  p.speed=clamp(p.speed??w.speed??1,.25,3)
  if(!panel.children.length)panel.hidden=true
 
- const interactive=integral||surface||washer||r==='geometry'||custom
- const showBar=animated||interactive||controls.length>0||r==='matrix'||r==='pid'
+ const dragLimits=integral&&(adjustable('a')||adjustable('b'))
+ const interactive=!still&&(dragLimits||surface||washer||r==='geometry'||(custom&&/\bpoint\b/.test(jsStripped)))
+ const showBar=!still&&(animated||interactive||panel.children.length>0)
  const bar=showBar?el('div',box,null,'bar'):null
  let frame,worker,timer,pending=false,drag=null,stopped=false,retryBtn=null
  const play=animated&&bar?button(bar,'播放',()=>frame?stop():run()):null
@@ -73,7 +83,7 @@ export function plot(box,w,save=()=>{}){
    p.speed=next;spd.textContent=next+'x';save()
   })
  }
- function stop(){cancelAnimationFrame(frame);frame=0;if(play)play.textContent='播放';save()}
+ function stop(){const active=!!frame;cancelAnimationFrame(frame);frame=0;if(play)play.textContent='播放';if(active)save()}
  function run(){
   if(frame||stopped||!animated)return
   if(p.time>=duration)p.time=0
@@ -91,18 +101,20 @@ export function plot(box,w,save=()=>{}){
  }
  function reset(){
   stop();for(const k in p)delete p[k]
-  Object.assign(p,defaults);p.speed=w.speed??1;if(animated)p.time=0
+  Object.assign(p,defaults);p.speed=w.speed??1;p.time=animated||custom?0:duration
+  if(r==='pid')Object.assign(p,{mass:w.mass??1,damping:w.damping??1,stiffness:w.stiffness??1})
   Object.values(fields).forEach(f=>f());save();draw()
  }
  if(bar&&(animated||controls.length||interactive||r==='matrix'||r==='pid'))button(bar,'重置',reset)
+ if(bar&&!bar.children.length)bar.remove()
  if(bar&&(surface||washer))el('small',bar,'拖动旋转视角')
  if(bar&&r==='geometry')el('small',bar,'拖动控制点')
- if(bar&&integral)el('small',bar,'拖动横轴端点')
- function kill(){stopped=true;stop();clearTimeout(timer);worker?.terminate();worker=null;pending=false}
+ if(bar&&dragLimits)el('small',bar,'拖动横轴端点')
+ function kill(){o.hidden=false;stopped=true;stop();clearTimeout(timer);worker?.terminate();worker=null;pending=false}
  box.dispose=kill
  function showRetry(){
-  if(!bar||retryBtn)return
-  retryBtn=button(bar,'重新加载',()=>{retryBtn.remove();retryBtn=null;kill();stopped=false;draw()})
+  if(retryBtn)return
+  retryBtn=button(bar||box,'重新加载',()=>{retryBtn.remove();retryBtn=null;kill();stopped=false;draw()})
  }
  function sandbox(){
   if(pending||stopped)return
@@ -118,7 +130,7 @@ export function plot(box,w,save=()=>{}){
      showRetry()
      return
     }
-    clear()
+    clear();delete cv.dataset.pending
     for(const op of data.ops){
      if(!Array.isArray(op)||typeof op[0]!=='string')continue
      const name=op[0]
@@ -147,11 +159,12 @@ export function plot(box,w,save=()=>{}){
      }
     }
     const summary=controls.map(c=>(c.label||c.id)+' = '+fmt(p[c.id])).join('   ')
-    const base=animated?('t = '+fmt(p.time)+' s'+(summary?'   '+summary:'')):(summary||'交互画布就绪')
+    const base=animated?('t = '+fmt(p.time)+' s'+(summary?'   '+summary:'')):(summary||'')
+    o.hidden=!base&&!data.truncated
     o.textContent=base+(data.truncated?' · 已精简显示':'')
    }
   }
-  pending=true;timer=setTimeout(()=>{kill();o.textContent='已超时停止';showRetry()},1800)
+  pending=true;cv.dataset.pending='true';timer=setTimeout(()=>{kill();o.textContent='已超时停止';showRetry()},1800)
   worker.postMessage({body:w.js,args:[p,p.time,[p.px??300,p.py??170]]})
  }
  function clear(){ctx.fillStyle='#ffffff';ctx.fillRect(0,0,600,340)}
@@ -159,7 +172,8 @@ export function plot(box,w,save=()=>{}){
  function dot(x,y,c=red,r=5.5){ctx.beginPath();ctx.fillStyle=c;ctx.arc(x,y,r,0,tau);ctx.fill()}
  function label(t,x,y,c='#334155'){ctx.fillStyle=c;ctx.fillText(t,x,y,575)}
  const functionAxis=r==='function'&&end>start
- const unit=150/scale,X=x=>functionAxis?30+540*(x-start)/(end-start):300+x*unit,Y=y=>170-y*unit
+ const matrixExtent=r==='matrix'&&!w.scale?max(1.5,abs(p.a+p.b)*.62,abs(p.a)*.62,abs(p.b)*.62,abs(p.c+p.d)*1.15,abs(p.c)*1.15,abs(p.d)*1.15):scale
+ const unit=150/matrixExtent,X=x=>functionAxis?30+540*(x-start)/(end-start):300+x*unit,Y=y=>170-y*unit
  const seg=(a,b,c=primary,d=2)=>line(X(a[0]),Y(a[1]),X(b[0]),Y(b[1]),c,d)
  function curve(f,a,b,c=primary,d=2.8,n=400){
   let z
@@ -186,7 +200,7 @@ export function plot(box,w,save=()=>{}){
    }else{line(300+i*37.5,0,300+i*37.5,340);line(0,170+i*37.5,600,170+i*37.5)}
   }
   line(0,170,600,170,'#94a3b8',1.5);line(300,0,300,340,'#94a3b8',1.5)
-  label('0',284,190);label(fmt(scale),450,190);label('y',308,19);label('x',582,191)
+  label('0',284,190);label(fmt(matrixExtent),450,190);label('y',308,19);label('x',582,191)
  }
  function draw(){
   try{
@@ -196,7 +210,7 @@ export function plot(box,w,save=()=>{}){
    if(![surface,washer,r==='pid',r==='steps',r==='chart'].some(Boolean))grid2()
    if(w.aux)curve(x=>[x,H({...p,x,t})],functionAxis?start:-scale*2,functionAxis?end:scale*2,red,2)
    if(polar||r==='parametric'){
-    const factor=polar&&!controls.length?p.radiusFactor:1
+    const factor=polar&&!controls.length?p.radiusFactor??1:1
     const point=a=>{const v={...p,theta:a,t:a},rad=F(v)*factor;return polar?[rad*cos(a),rad*sin(a)]:[G(v),rad]}
     curve(point,start,end,'#cbd5e1',2);curve(point,start,t,primary,3.5)
     const [x,y]=point(t)
@@ -220,10 +234,17 @@ export function plot(box,w,save=()=>{}){
    }else if(r==='geometry'){
     const pts=w.points.map(([x,y],i)=>[p['x'+i]??x,p['y'+i]??y])
     pts.forEach((q,i)=>{seg(q,pts[(i+1)%pts.length]);dot(X(q[0]),Y(q[1]))})
-    o.textContent='拖动点  '+pts.map(a=>a.map(fmt).join(', ')).join('  ·  ')
+    o.textContent=(still?'顶点  ':'拖动点  ')+pts.map(a=>a.map(fmt).join(', ')).join('  ·  ')
    }else if(r==='matrix'){
     const a=1+z*(p.a-1),b=z*p.b,c=z*p.c,d=1+z*(p.d-1),M=(x,y)=>[a*x+b*y,c*x+d*y]
-    for(let i=-10;i<=10;i++){seg(M(i,-10),M(i,10),'#93c5fd',1.2);seg(M(-10,i),M(10,i),'#93c5fd',1.2)}
+    for(let i=-10;i<=10;i++){seg(M(i,-10),M(i,10),'#c3d9fa',1);seg(M(-10,i),M(10,i),'#c3d9fa',1)}
+    const quad=(points,stroke,fill,dash=[])=>{
+     ctx.save();ctx.beginPath();ctx.setLineDash(dash)
+     for(const [i,[x,y]] of points.entries())ctx[i?'lineTo':'moveTo'](X(x),Y(y))
+     ctx.closePath();ctx.fillStyle=fill;ctx.fill();ctx.lineWidth=2;ctx.strokeStyle=stroke;ctx.stroke();ctx.restore()
+    }
+    quad([[0,0],[1,0],[1,1],[0,1]],'#64748b','#64748b10',[5,4])
+    quad([M(0,0),M(1,0),M(1,1),M(0,1)],primary,'#2563eb2b')
     for(const [q,col] of [[M(1,0),red],[M(0,1),primary]]){seg([0,0],q,col,3.6);dot(X(q[0]),Y(q[1]),col)}
     o.textContent='det = '+fmt(a*d-b*c)+'   面积 × '+fmt(abs(a*d-b*c))
    }else if(surface||washer){
@@ -318,7 +339,7 @@ export function plot(box,w,save=()=>{}){
   const x=(e.offsetX/cv.clientWidth*600-300)/unit,y=(170-e.offsetY/cv.clientHeight*340)/unit
   drag={x,y,yaw:p.yaw??.6,pitch:p.pitch??.48,idPointer:e.pointerId,sx:e.clientX,sy:e.clientY,
    pending:e.pointerType==='touch'&&!cv.closest('.expanded')&&!document.body.classList.contains('export')}
-  if(integral)drag.id=abs(p.a-x)<abs(p.b-x)?'a':'b'
+  if(dragLimits)drag.id=(!adjustable('b')||adjustable('a')&&abs(p.a-x)<abs(p.b-x))?'a':'b'
   if(r==='geometry')drag.i=w.points.map(([a,b],i)=>[Math.hypot((p['x'+i]??a)-x,(p['y'+i]??b)-y),i]).sort((a,b)=>a[0]-b[0])[0][1]
   if(!drag.pending){cv.setPointerCapture(e.pointerId);cv.onpointermove(e)}
  }
@@ -348,9 +369,10 @@ export function plot(box,w,save=()=>{}){
 }
 function mindmap(box,w,save){
  const state=w.state,stage=el('div',box,null,'stage'),cv=el('canvas',stage,null,'map')
- const label=el('label',box,'分支'),slider=el('input',label),caption=el('span',label)
+ const still=w.presentation==='still'
+ const label=el('label',still?null:box,'分支'),slider=el('input',label),caption=el('span',label)
  slider.type='range';slider.min=0;slider.max=w.branches.length;slider.value=state.focus
- const tools=el('div',box,null,'bar')
+ const tools=el('div',still?null:box,null,'bar')
  const pan=button(tools,'拖动导图',()=>{pan.textContent=cv.classList.toggle('moving')?'恢复滚动':'拖动导图'})
  button(tools,'复位',()=>{slider.value=0;slider.oninput()})
  const tree=document.createElement('canvas'),ctx=tree.getContext('2d')
@@ -404,6 +426,7 @@ function mindmap(box,w,save){
   paint()
  }
  function paint(){
+  if(still){cv.width=tree.width;cv.height=tree.height;cv.getContext('2d').drawImage(tree,0,0);return}
   const width=stage.clientWidth||360,zoom=min(1.2,max(.72,width/784))
   const W=784*zoom,H=W*tree.height/tree.width,h=clamp(H,184,480)
   const ratio=min(2,devicePixelRatio||1)
@@ -416,7 +439,7 @@ function mindmap(box,w,save){
  slider.oninput=()=>{Object.assign(state,{focus:+slider.value,panX:0,panY:0});layout();save()}
  let drag
  cv.onpointerdown=e=>{
-  if(!e.isPrimary||e.pointerType==='touch'&&!cv.classList.contains('moving')&&!cv.closest('.expanded')&&!document.body.classList.contains('export'))return
+  if(still||!e.isPrimary||e.pointerType==='touch'&&!cv.classList.contains('moving')&&!cv.closest('.expanded')&&!document.body.classList.contains('export'))return
   drag={id:e.pointerId,x:e.clientX,y:e.clientY,px:state.panX,py:state.panY};cv.setPointerCapture(e.pointerId)
  }
  cv.onpointermove=e=>{if(drag&&e.pointerId===drag.id){state.panX=drag.px+e.clientX-drag.x;state.panY=drag.py+e.clientY-drag.y;paint()}}

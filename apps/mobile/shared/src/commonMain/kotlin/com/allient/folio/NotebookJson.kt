@@ -84,9 +84,17 @@ object NotebookJson {
         return json
     }
 
+    private fun writeGaps(json: JsonWriter, gaps: List<PaperGap>) {
+        if (gaps.isEmpty()) return
+        json.name("gaps").beginArray()
+        for (gap in gaps) json.beginArray().number(gap.row).number(gap.amount).endArray()
+        json.endArray()
+    }
+
     private fun writePage(json: JsonWriter, page: NotebookPage) {
         json.beginObject()
         json.field("id", page.id).field("template", page.template).field("outline", page.outline)
+        writeGaps(json, page.gaps)
         json.name("layers").beginArray()
         for (layer in page.layers) {
             json.beginObject().field("id", layer.id).field("name", layer.name).field("visible", layer.visible).field("locked", layer.locked).endObject()
@@ -120,6 +128,7 @@ object NotebookJson {
                 json.name("fonts").beginArray(); text.fontFiles.forEach { json.beginObject().field("path", it).endObject() }; json.endArray()
             }
             if (text.fill != 0) json.field("fill", text.fill)
+            if (text.cardScale != 1f) json.field("cardScale", text.cardScale.toDouble())
             json.endObject()
         }
         json.endArray()
@@ -127,7 +136,9 @@ object NotebookJson {
         for (image in page.images) {
             json.beginObject().field("id", image.id).field("path", image.path).field("x", finite(image.x).toDouble()).field("y", finite(image.y).toDouble())
             json.field("width", finite(image.width, .6f).toDouble()).field("height", finite(image.height, .4f).toDouble()).field("layerId", image.layerId)
-            json.field("rotation", finite(image.rotation).toDouble()).field("flipX", image.flipX).field("flipY", image.flipY).field("z", finite(image.z).toDouble()).endObject()
+            json.field("rotation", finite(image.rotation).toDouble()).field("flipX", image.flipX).field("flipY", image.flipY).field("z", finite(image.z).toDouble())
+            writeGaps(json, image.gaps)
+            json.endObject()
         }
         json.endArray()
         json.name("blocks").beginArray()

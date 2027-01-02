@@ -2,6 +2,25 @@
 
 [返回下载](README.md) · [双开学习](#双开学习) · [AI 课堂](#上手) · [其他账号](#其他账号) · [构建](#构建)
 
+## 1.0.90 正式版
+
+[下载正式版](https://github.com/Pakaqiu007/moxue/releases/latest/download/Moxue.apk)。请先备份，已有正式版可直接覆盖安装。开发版和正式版的笔记库彼此独立，不要先卸载原应用。
+
+### 收题、改判和针对练习
+
+1. 在题图预览点 **只收藏 · 未判错**，空白题也能收。已得到批改或提示时，在回答下点 **一键收题**。需要挑选题图和编辑内容时用 **收进错题卡**。
+2. 笔记内打开 **伴学**，先框定题目，点 **收藏待核对**。出现明确错步时可用 **收进错题集**。点 **记错因**，选择本人感受，必要时填次因、求助阶段、知识点和方法。留空可稍后再记。
+3. 打开 **AI 课堂 → 错题集**。每道题旁的 **记错因** 或 **已记** 可改判。选 **确认并重算** 后，再打开可撤销上次主次错因改判。撤销不改动其他归类字段。
+4. **全库综合推荐** 会从有本人确认、且有可用知识点或方法的题目中选择。**自选薄弱点** 可按科目、知识点、方法和错因缩小范围。选 1 至 3 项，先核对范围，再点 **确认生成针对卷**。出题会按现有模型配置联网，可能计费。请先检查标签中是否有不想发送的内容。仅针对卷使用标签生成，拍题批改仍需发送所选题图。
+5. 在 **练习卷** 可输入整数并核验、写入笔记手写、看提示、看解析、回看原题或再次练习。展开选题依据可能提示解法，计入求助。标有「解法待核对」的开放题请自行复算。已提交的结论和历史保存在本机，未提交的文本草稿只在当前练习中保留。
+6. 没想好错因时可继续用原来的筛选组卷、原题复练和薄弱点教练。用本机完整备份保留错题和练习记录，建议在 1.0.90 或后续兼容版恢复。删除原卡会使对应试卷题位无法继续复练。
+
+### 继续扫屏和 Studio
+
+- 在伴学中框定题干，使用「分步提示」或「教下一步」，打开卡片查看。沿同一栏往下补写后点「继续扫屏」。换题或换页后请重新框选。建议开启「发送前先看预览确认」，核对是否包含新笔迹和无关内容。
+- 打开「AI 课堂 → 来源」，选择需要的资料。在 Studio 选择测验、抽认卡或思维导图，检查引用范围后确认生成，也可先保存草稿。生成结果可回看引用、复习和从历史重开。联网功能使用你自己配置的模型，可能收费。
+- 在「更多 → 页面布局」选择单页、滚动和自由拖动。滚动布局下可切换单指滚动和手指书写。开启手指书写后用双指移动页面。
+
 ## 双开学习与雨课堂
 
 1. 打开一本笔记，点画笔栏分组胶囊里的 **双开**。可选另一本笔记、创建无限白板或导入 PPTX / PDF 课件。两个本子分别保存。
@@ -103,13 +122,15 @@ Android Studio 打开 apps/mobile。请保留根目录相对位置的 packages/v
 npm.cmd ci
 node build.mjs
 node test.mjs
+node studio-core.test.mjs
+node studio-browser.test.mjs
 ```
 
 经授权的真实 API 验证可在 classroom 运行 `node live.mjs`，从进程环境 DEEPSEEK_API_KEY 或交互终端读取，产生费用。随后运行 `node replay.mjs`。实际回复写入忽略目录 .work，勿提交。具体结果和测试边界见 [TEST_REPORT.md](TEST_REPORT.md)。
 
 ### 正式包
 
-在 `apps/mobile` 执行 `./gradlew :androidApp:assembleRelease -PversionCode=82 -PversionName=1.0.82 --no-configuration-cache` 构建正式版。正式包使用 `org.moxue.notes`，开发包使用 `org.moxue.notes.dev`。没有签名配置时产出未签名 APK。自行发行需用自己的 Android 签名密钥，可通过 `FOLIO_UPLOAD_KEYSTORE`、`FOLIO_UPLOAD_KEYSTORE_PASSWORD`、`FOLIO_UPLOAD_KEY_ALIAS`、`FOLIO_UPLOAD_KEY_PASSWORD` 设置，也可对已对齐的未签名包使用 apksigner。请勿上传私钥和配置文件。签名后在仓库根目录执行 `./verify-release.ps1 -Apk <已签名的 APK 路径>`，检查签名、包名、架构、调试标志和测试界面残留。
+在 `apps/mobile` 执行 `./gradlew :androidApp:assembleRelease -PversionCode=90 -PversionName=1.0.90 --no-configuration-cache` 构建正式版。正式包使用 `org.moxue.notes`，开发包使用 `org.moxue.notes.dev`。没有签名配置时产出未签名 APK。自行发行需用自己的 Android 签名密钥，可通过 `FOLIO_UPLOAD_KEYSTORE`、`FOLIO_UPLOAD_KEYSTORE_PASSWORD`、`FOLIO_UPLOAD_KEY_ALIAS`、`FOLIO_UPLOAD_KEY_PASSWORD` 设置，也可对已对齐的未签名包使用 apksigner。请勿上传私钥和配置文件。签名后在仓库根目录执行 `./verify-release.ps1 -Apk <已签名的 APK 路径>`，检查签名、包名、架构、调试标志和测试界面残留。
 
 ### 离线试课（仅开发包）
 
